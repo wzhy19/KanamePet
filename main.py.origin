@@ -1,0 +1,3639 @@
+# -*- coding: utf-8 -*-
+"""三雲要kaname桌宠
+
+Windows 桌面宠物：PySide6 透明无边框窗口 + GIF 动画。
+不发声、接入B站用于新动态/直播提醒、不接入大语言模型。
+"""
+
+import faulthandler
+import hashlib
+import json
+import os
+import random
+import re
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+from PySide6.QtCore import QDate, QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QMovie, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSlider,
+    QSizePolicy,
+    QStackedWidget,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    Action,
+    BodyLabel,
+    CalendarPicker,
+    CaptionLabel,
+    CheckBox,
+    ComboBox,
+    FluentIcon,
+    FluentWindow,
+    LineEdit,
+    MessageBox,
+    MessageBoxBase,
+    PushButton,
+    RadioButton,
+    RoundMenu,
+    setThemeColor,
+    SimpleCardWidget,
+    Slider,
+    SmoothScrollArea,
+    SpinBox,
+    StrongBodyLabel,
+    SubtitleLabel,
+    SwitchButton,
+    TitleLabel,
+    TransparentToolButton,
+)
+
+try:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+except ImportError:
+    QAudioOutput = None
+    QMediaPlayer = None
+
+try:
+    from send2trash import send2trash
+except ImportError:  # 兜底：缺少依赖时投喂仅播放动画
+    send2trash = None
+
+try:
+    import requests
+except ImportError:  # 兜底：缺少依赖时禁用B站动态/直播提醒
+    requests = None
+
+try:
+    from selenium import webdriver
+    from selenium.webdriver.edge.service import Service as EdgeService
+    from selenium.webdriver.edge.options import Options as EdgeOptions
+    from webdriver_manager.microsoft import EdgeChromiumDriverManager
+except ImportError:
+    webdriver = None
+    EdgeService = None
+    EdgeOptions = None
+    EdgeChromiumDriverManager = None
+
+try:
+    import winreg
+except ImportError:  # 非 Windows 环境无法提供开机启动
+    winreg = None
+
+# 动态/直播相关常量
+BILIBILI_MID = "3546956349573220"
+BILIBILI_ROOM_ID = "1950857048"
+BILIBILI_DYNAMIC_URL = "https://space.bilibili.com/{}/dynamic".format(BILIBILI_MID)
+BILIBILI_LIVE_URL = "https://live.bilibili.com/{}".format(BILIBILI_ROOM_ID)
+DYNAMIC_FILE = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
+)
+APP_NAME = "三雲要kaname桌宠"
+APP_VERSION = "0.6.0"
+APP_DATE = "2026-07-25"
+
+IDLE_DAY = "IDLE_DAY"
+IDLE_NIGHT = "IDLE_NIGHT"
+ACTION = "ACTION"
+RARE = "RARE"
+WALL = "WALL"
+DRAG = "DRAG"
+
+IDLE_TIMEOUT_MS = 60 * 1000      # 空闲基础时长，实际在 [60,180] 秒内随机
+IDLE_TIMEOUT_RANDOM = (60, 180)  # 稀有动画触发间隔随机范围（秒）
+CLOCK_CHECK_MS = 30 * 1000       # 每 30 秒检查昼夜切换
+EDGE_TOLERANCE = 5               # 边缘碰撞容差（像素）
+DRAG_THRESHOLD = 5               # 判定拖动的最小位移（像素）
+DISPLAY_SCALE = 0.27             # 显示缩放：素材为 500x500，缩小到约原来的 2/3
+CLICK_WINDOW_MS = 10 * 1000      # 连击互动计数的时间窗口（10 秒）
+CLICK_REACTION_RESET_MS = 5 * 1000  # 处于摸头/变态/慌/生气反应中时，5 秒无互动即重置计数
+COUNTDOWN_TICK_MS = 1000         # 前台可视倒计时的刷新间隔（1 秒）
+BUBBLE_SHOW_MS = 3330            # 气泡文字框的显示时长（对话框 3.33 秒自动关闭）
+DIALOG_AUTOCLOSE_MS = 3330       # 信息/确认型对话框的自动关闭时长（3.33 秒）
+DDL_REMIND_S = 30 * 60           # 待机 DDL 提醒的最小间隔（30 分钟）
+HOVER_TRIGGER_MS = 2 * 1000      # 悬停 2 秒后判定互动
+HOVER_COOLDOWN_S = 25            # 悬停互动的最小间隔（秒）
+
+# 记忆持久化文件：程序重启/关机后记忆仍保留，
+# 仅“清空记忆”或队列满（maxlen=333）淘汰最旧记忆才会删除
+MEMORY_FILE = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetMemory.json"
+)
+
+# 设置持久化文件：置顶 / 开机启动等开关在重启后保持
+SETTINGS_FILE = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetSettings.json"
+)
+DEFAULT_SETTINGS = {
+    "always_on_top": True,
+    "auto_start": False,
+    "file_feed": True,
+    "click_through": False,
+    "bilibili_reminder": True,
+    "bilibili_route": "edge",
+    "bilibili_poll_interval_min": 10,
+    "cloud_tape_fav_url": "https://space.bilibili.com/18872141/lists/6942902?type=season",
+    "cloud_tape_cache_limit": 5,
+}
+
+# 便签条配色：只取现实中常见便利贴的颜色（黄/粉/橙/绿/蓝/紫）
+NOTE_COLORS = ("#F2E39B", "#F0CFD9", "#EDD3AC", "#C9DEC2", "#C3D9EE", "#DCCDE7")
+
+# 单击时若存在未完成任务，随机挑选的提醒文案
+TASK_REMINDERS = (
+    "「{}」的任务完成了么？",
+    "该做「{}」咯！",
+    "别忘了「{}」哦～",
+)
+
+# 动作触发文案：触发对应动作时，用气泡显示一句要口吻的台词（随机挑选）。
+# 例外：待机/停靠为循环状态不配文案。
+ACTION_LINES = {
+    "touch": ("好哦，摸摸头～", "谢谢摸摸；；", "要也很想摸摸你！"),
+    "shock": ("变态！不要乱碰啦！", "哼，你这个人……", "干嘛！！"),
+    "panic": ("别这样！！", "要、要慌掉了……", "所以说，请适可而止！"),
+    "angry": ("要生气了哦！", "喂——不要太过分！", "想被蛞蝓人揍飞吗？"),
+    "drag": ("呜哇——放要下来！", "要、要被吊起来了……", "请不要把要丢走；；"),
+    "eat": ("啊呜啊呜……谢谢投喂！", "这个要就收下啦（唔姆唔姆）", "呀米呀米～"),
+    "question": ("咦？这个……奇怪，存不下来诶", "唔？你想让要记住什么呀？", "啥玩意儿这个是？"),
+    "clean": ("嘿咻嘿咻…好，擦干净咯！", "屏幕亮晶晶～", "要喜欢做清洁！你也喜欢吗？太好了！"),
+    "menu_drink": ("咕噜咕噜……奶茶最棒了！", "唔——活过来了！", "真奶 + 好茶 + 无糖 = 一杯健康的奶茶！"),
+    "menu_stick": ("贴贴！", "你怎么这么黏人呀… ww", "嗯嗯…贴贴也会让你很安心呢…"),
+    "menu_like": ("诶？！我、我吗……", "干嘛！突然说这种话……", "不过，『喜欢』说多了可是会贬值的！"),
+    "menu_call": ("谢谢打call；；", "请一直为要应援哦～", "收到！要也为你应援哦！！加油加油！！！"),
+    "yes": ("记住啦！交给要吧！", "嗯嗯，已经好好记住了哦", "要会好好保存这个的！"),
+    "praise": ("做得漂亮！给你点赞！", "任务完成！好厉害！", "👍真棒！"),
+    "tongue": ("收到！要会提醒你的～", "到时间了要会叫你的！", "要会准时喊你的！所以，要开播时你也得准时来！"),
+    "shout": ("时间到——！！快看过来！！", "喂——！时间到了啦！！", "起床啦！快起床！……诶？原来不是叫你起床嘛"),
+    "want": ("你是不是想要啦www", "人，你好像好想kaname；；", "等等，让要想想…今天要写什么动态好呢…"),
+}
+
+# 稀有动画池台词：每个 GIF 对应 3 句。
+RARE_LINES = {
+    "A/启动.gif": ("可爱小蛞蝓突然出现！！", "人，早/上中下午/晚好！", "要回来了！有没有想我ww"),
+    "B/启动.gif": ("要启动！", "要努力赚钱！", "人，你是不是又买小铁皮小塑料小纸片了！"),
+    "A/举牌.gif": ("一百昏！", "要觉得你很棒！", "雲记忆真的都很强！"),
+    "A/口水.gif": ("看着好好吃！想要吃掉！！", "要流口水了…", "要按时吃饭！"),
+    "A/哼哼.gif": ("哼哼～", "要现在心情不错哦～", "今天也在浴室唱了歌！感觉挺好的！"),
+    "A/喝茶.gif": ("来杯茶休息一下吧！", "饮茶先啦～", "今天你想喝什么茶？"),
+    "A/对手指.gif": ("那个……理理要？", "你…没把要忘记吧；；", "你还在嘛…要有点担心！"),
+    "A/疑惑.gif": ("咦？这是什么呀？", "要不太懂诶…（脑袋空空）", "看不懂！人，你来教教要！"),
+    "A/拉泪.gif": ("泪，流了下来", "不要离开要……", "多给要的动态评论！多跟要发弹幕聊聊天！"),
+    "A/灵光.gif": ("要确信已发现了占领星球的方法，可惜这里空白的地方太小，写不下！", "要又想到一个好主意了！", "居然…居然还能这样！"),
+    "A/端详.gif": ("这是在干啥？让要看看", "盯着你看哦～", "让要想想怎么能骇入你的电脑……没有，开玩笑啦！"),
+    "A/震惊.gif": ("震惊！竟然有这种事！", "要惊呆了！", "这...这这这，这这这！！！"),
+    "A/喜欢.gif": ("希望明天也会见到你～要会在这里一直陪着你的！", "是的，要真的很喜欢唱歌！！", "苹果 蓝莓 砂糖橘 (≧ω≦)"),
+    "A/上工.gif": ("上工上工！你也得工！", "要加油干活啦！", "唔…工作真的好难捏！"),
+    "B/中指.gif": ("干嘛不理要！", "要怀疑你是DD！", "请尊重kaname的想法！"),
+    "B/噗呲.gif": ("这个……感觉挺微妙呢w", "感觉还是挺有趣的www", "这个有点生草ww"),
+    "B/思考.gif": ("好难懂欸；；", "好深奥哦……", "听不懂欸～"),
+    "B/扣脸.gif": ("要对很多事情其实不太明白…", "要也有很坚持的准则！！", "这个是否有点……"),
+    "B/抱抱.gif": ("如果感到辛苦的话…就来要这里吧～", "奖励你一个赛博拥抱！", "人……你已经很努力了……要一直都看着呢……；；"),
+    "B/捏脸.gif": ("喂！干什么！", "别捏我啦！", "虽然要确实想成为有用的事物…但不是让你这么用的啦！！"),
+    "B/捏鼻.gif": ("何异味……", "二次元味太冲了w", "染上班味就不好了！要适当休息哦！"),
+    "B/无语.gif": ("……无语了啦！", "啊这……", "人类的世界好复杂"),
+    "B/比x.gif": ("禁止无视要！", "不可以做坏事哦～", "所以说，别那么容易就把要忘了！！"),
+    "B/浇水.gif": ("嘿嘿 浇浇水！", "还在发呆吗？要给你浇浇水w", "你渴了吧？给你来点水哦～"),
+    "B/阴险.gif": ("在干什么呀……", "我会一直盯着你的👁\u2060👁……", "别忘了蛞蝓人可是邪恶的存在～"),
+    "dlc/可恶.gif": ("可恶！不准你背叛要！", "感觉你有点受欢迎了… 你朋友太多了啊… 要觉得你有要就足够了…", "（特别特别凶，咬一口也是特别特别疼）"),
+}
+
+
+def resource_path(rel):
+    """打包后从 sys._MEIPASS 读取资源，开发时从脚本目录读取。"""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel)
+
+
+def _colored_icon(fluent_icon, color, size=16):
+    """将 FluentIcon 图标重绘为指定颜色（保留 alpha，用于主题色按钮图标）。"""
+    source = fluent_icon.icon().pixmap(size, size)
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    painter.drawPixmap(0, 0, source)
+    painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
+    painter.fillRect(pix.rect(), QColor(color))
+    painter.end()
+    return QIcon(pix)
+
+
+def _darker_color(hex_color, factor=0.55):
+    """根据底色返回一个明显更深但仍带底色调的颜色（hex 字符串）。"""
+    c = QColor(hex_color)
+    h, s, l, _ = c.getHslF()
+    # 调暗亮度，同时稍微提升饱和度避免发灰
+    l = max(0.0, l * factor)
+    s = min(1.0, s * 1.15)
+    c.setHslF(h, s, l)
+    return c.name()
+
+
+def install_crash_log():
+    """--windowed 下没有控制台，把未捕获异常与致命错误写入日志文件，
+    方便测试用户反馈问题。日志位于 %LOCALAPPDATA%/KanamePet/crash.log。"""
+    try:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        log_dir = os.path.join(base, "KanamePet")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "crash.log")
+        faulthandler.enable(open(log_path, "a", encoding="utf-8"))
+
+        def hook(exc_type, exc, tb):
+            try:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write("\n=== {} ===\n".format(datetime.now()))
+                    traceback.print_exception(exc_type, exc, tb, file=f)
+            except Exception:
+                pass
+
+        sys.excepthook = hook
+    except Exception:
+        pass
+
+
+def _log_error(text):
+    """非致命异常（如移入回收站失败）追加到 crash.log，避免静默吞错。"""
+    try:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        log_path = os.path.join(base, "KanamePet", "crash.log")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("\n=== {} ===\n{}\n".format(datetime.now(), text))
+    except Exception:
+        pass
+
+
+def _log_info(text):
+    """普通运行信息追加到 crash.log，便于测试阶段观察后台行为。"""
+    try:
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        log_path = os.path.join(base, "KanamePet", "crash.log")
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("\n[INFO {}] {}\n".format(datetime.now(), text))
+    except Exception:
+        pass
+
+
+def parse_deadline(s):
+    """解析截止日期时间字符串，返回 datetime；无法解析时返回 None。
+
+    当前格式为 "YYYY-MM-DD HH:MM"；兼容 v0.2.8 及更早的纯日期格式
+    "YYYY-MM-DD"（按当天 23:59 计，保留“当天截止”的语义）。
+    """
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, "%Y-%m-%d %H:%M")
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").replace(hour=23, minute=59)
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 设置持久化与开机启动
+# ---------------------------------------------------------------------------
+def load_settings():
+    """读取设置文件；缺失或损坏时回落到默认值。"""
+    settings = dict(DEFAULT_SETTINGS)
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            for key in DEFAULT_SETTINGS:
+                if key not in data:
+                    continue
+                default = DEFAULT_SETTINGS[key]
+                value = data[key]
+                if isinstance(default, bool):
+                    settings[key] = bool(value)
+                elif isinstance(default, int):
+                    settings[key] = int(value)
+                elif isinstance(default, str):
+                    settings[key] = str(value)
+                else:
+                    settings[key] = value
+    except Exception:
+        pass
+    return settings
+
+
+def save_settings(settings):
+    """设置落盘；失败只记日志，返回是否成功。"""
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(settings, f, ensure_ascii=False)
+        return True
+    except Exception:
+        _log_error(traceback.format_exc())
+        return False
+
+
+def _autostart_command():
+    """开机启动命令行：打包后指向 exe，开发时指向 pythonw + 脚本。"""
+    if getattr(sys, "frozen", False):
+        return '"{}"'.format(sys.executable)
+    exe = sys.executable
+    pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    if os.path.isfile(pythonw):
+        exe = pythonw
+    return '"{}" "{}"'.format(exe, os.path.abspath(__file__))
+
+
+def set_auto_start(enabled):
+    """写入/删除 HKCU Run 键实现开机启动，返回是否成功。"""
+    if winreg is None:
+        return False
+    try:
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            0,
+            winreg.KEY_SET_VALUE,
+        )
+        try:
+            if enabled:
+                winreg.SetValueEx(
+                    key, APP_NAME, 0, winreg.REG_SZ, _autostart_command()
+                )
+            else:
+                try:
+                    winreg.DeleteValue(key, APP_NAME)
+                except FileNotFoundError:
+                    pass
+        finally:
+            winreg.CloseKey(key)
+        return True
+    except Exception:
+        _log_error(traceback.format_exc())
+        return False
+
+
+# ---------------------------------------------------------------------------
+# GIF 素材与动作映射（保持画师原始文件名，不重命名）
+# ---------------------------------------------------------------------------
+ACTION_GIFS = {
+    "idle_day": "A/戳戳.gif",
+    "idle_night": "dlc/睡了.gif",
+    "touch": "dlc/摸头.gif",
+    "shock": "dlc/变态！.gif",
+    "panic": "A/慌.gif",
+    "angry": "A/生气.gif",
+    "drag": "A/上吊.gif",
+    "eat": "B/吃薯片.gif",
+    "question": "A/疑惑.gif",
+    "clean": "B/我擦.gif",
+    "menu_drink": "B/摇奶茶.gif",
+    "menu_stick": "dlc/贴脸.gif",
+    "menu_like": "B/害羞.gif",
+    "menu_call": "A/鼓掌.gif",
+    "wall": "B/扶墙.gif",
+    "box": "B/纸箱.gif",
+    "yes": "B/yes.gif",
+    "praise": "A/点赞.gif",
+    "tongue": "B/吐舌.gif",
+    "shout": "dlc/大叫.gif",
+    "want": "A/想要.gif",
+}
+
+# 稀有动画池：阈值越高触发概率越低。
+# 空闲时在 [60,180] 秒随机间隔后掷 [0,1] 随机数，命中第一个 随机数 > 阈值 的条目即播放。
+# 其中唯一一个 0 阈值动作为保底机制，保证每次定时器走完必然出现稀有动作。
+RARE_POOL = [
+    ("B/启动.gif", 0.935),
+    ("A/启动.gif", 0.905),
+    ("A/举牌.gif", 0.875),
+    ("A/口水.gif", 0.845),
+    ("A/哼哼.gif", 0.815),
+    ("A/喝茶.gif", 0.785),
+    ("A/对手指.gif", 0.755),
+    ("A/拉泪.gif", 0.725),
+    ("A/灵光.gif", 0.695),
+    ("A/端详.gif", 0.665),
+    ("A/震惊.gif", 0.635),
+    ("B/中指.gif", 0.605),
+    ("B/噗呲.gif", 0.575),
+    ("A/喜欢.gif", 0.545),
+    ("B/思考.gif", 0.515),
+    ("B/扣脸.gif", 0.485),
+    ("B/抱抱.gif", 0.455),
+    ("B/捏脸.gif", 0.425),
+    ("B/捏鼻.gif", 0.395),
+    ("B/无语.gif", 0.365),
+    ("B/比x.gif", 0.335),
+    ("B/浇水.gif", 0.305),
+    ("B/阴险.gif", 0.275),
+    ("dlc/可恶.gif", 0.245),
+    ("A/疑惑.gif", 0.215),
+    ("A/上工.gif", 0.000),
+]
+
+# 贴边停靠配置：边缘 -> (动作键, 是否水平镜像, 是否上下颠倒, 鼠标离开时的定帧)
+# 定帧为该 GIF 中“身体藏在边缘后、只露一只手扒着”的画面（0 号为停靠初始帧）。
+WALL_EDGES = {
+    "right": ("wall", False, False, 4),
+    "left": ("wall", True, False, 4),
+    "bottom": ("box", False, False, 4),
+    "top": ("box", False, True, 4),
+}
+
+# 10 秒时间窗口内累计互动次数对应的反应（>=4 次都是生气）
+CLICK_REACTIONS = {1: "touch", 2: "shock", 3: "panic", 4: "angry"}
+
+
+# ---------------------------------------------------------------------------
+# GIF 播放器：基于 QMovie 提取合成后的完整帧序列，再由 QTimer 逐帧播放。
+# 统一处理普通播放、水平镜像与上下颠倒，支持“播放 N 次后发出 finished 信号”，
+# 也可定格在任意一帧静态显示（贴边停靠的探头/藏手玩法依赖此能力）。
+# ---------------------------------------------------------------------------
+class GifPlayer(QObject):
+    frame_ready = Signal(QPixmap)
+    finished = Signal()
+
+    def __init__(self, path, mirrored=False, flipped=False, scale=1.0, parent=None):
+        super().__init__(parent)
+        self._frames = []
+        movie = QMovie(path)
+        movie.start()
+        count = movie.frameCount()
+        for i in range(count):
+            movie.jumpToFrame(i)
+            pix = movie.currentPixmap()
+            if pix.isNull():
+                continue
+            if mirrored or flipped:
+                pix = QPixmap.fromImage(pix.toImage().mirrored(mirrored, flipped))
+            if scale != 1.0:
+                pix = pix.scaled(
+                    pix.size() * scale,
+                    Qt.KeepAspectRatio,
+                    Qt.SmoothTransformation,
+                )
+            delay = max(movie.nextFrameDelay(), 20)
+            self._frames.append((pix, delay))
+        movie.stop()
+        movie.deleteLater()
+
+        self._index = 0
+        self._loops_done = 0
+        self._target_loops = 0  # 0 = 无限循环
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._advance)
+
+    @property
+    def is_empty(self):
+        return not self._frames
+
+    @property
+    def frame_size(self):
+        return self._frames[0][0].size() if self._frames else None
+
+    def play(self, loops=0):
+        """loops=0 无限循环；loops=N 播放 N 次后发出 finished。"""
+        if self.is_empty:
+            return
+        self._target_loops = loops
+        self._loops_done = 0
+        self._index = 0
+        self._show_current()
+
+    def show_frame(self, index):
+        """定格在指定帧静态显示（停止播放计时器）。"""
+        if self.is_empty:
+            return
+        self._timer.stop()
+        self._index = max(0, min(index, len(self._frames) - 1))
+        self.frame_ready.emit(self._frames[self._index][0])
+
+    def stop(self):
+        self._timer.stop()
+
+    def _show_current(self):
+        pix, delay = self._frames[self._index]
+        self.frame_ready.emit(pix)
+        self._timer.start(delay)
+
+    def _advance(self):
+        self._index += 1
+        if self._index >= len(self._frames):
+            self._index = 0
+            self._loops_done += 1
+            if self._target_loops > 0 and self._loops_done >= self._target_loops:
+                self.finished.emit()
+                return
+        self._show_current()
+
+
+def is_night():
+    hour = datetime.now().hour
+    return hour >= 23 or hour < 7
+
+
+# ---------------------------------------------------------------------------
+# 气泡文字框：贴在桌宠身旁的圆角小气泡，用于任务提醒 / DDL 提醒。
+# 自动隐藏，点击可立即关闭。
+# ---------------------------------------------------------------------------
+class BubbleWidget(QWidget):
+    def __init__(self, pet, on_top=True):
+        super().__init__(None)
+        self._pet = pet
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        if on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.label = QLabel(self)
+        self.label.setTextFormat(Qt.PlainText)
+        self.label.setWordWrap(True)
+        self.label.setMaximumWidth(360)
+        self.label.setStyleSheet(
+            "QLabel {"
+            " background-color: #FFF8E7;"
+            " border: 2px solid #F2C14E;"
+            " border-radius: 12px;"
+            " padding: 8px 12px;"
+            " color: #6B4F2A;"
+            " font-size: 13px;"
+            " }"
+        )
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+        self.is_priority = False
+
+    def show_text(self, text, ms=BUBBLE_SHOW_MS, priority=False):
+        self.is_priority = priority
+        self.label.setText(text)
+        self.label.adjustSize()
+        self.resize(self.label.size())
+        self._hide_timer.start(ms)
+        if self._pet.isVisible():
+            self.show()
+            self._pet.place_overlays()
+
+    def hide(self):
+        self.is_priority = False
+        super().hide()
+
+    def mousePressEvent(self, event):
+        self.hide()
+
+
+# ---------------------------------------------------------------------------
+# 前台可视倒计时：位于桌宠正上方（上方无空间则放到正下方），不遮挡桌宠。
+# ---------------------------------------------------------------------------
+class CountdownWidget(QWidget):
+    def __init__(self, pet, on_top=True):
+        super().__init__(None)
+        self._pet = pet
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        if on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.label = QLabel(self)
+        self.label.setStyleSheet(
+            "QLabel {"
+            " background-color: #FFEFF6;"
+            " border: 2px solid #F5A8C8;"
+            " border-radius: 11px;"
+            " padding: 4px 12px;"
+            " color: #B04A78;"
+            " font-size: 13px;"
+            " font-weight: bold;"
+            " }"
+        )
+        self.set_text("--:--")
+
+    def set_text(self, text):
+        self.label.setText(text)
+        self.label.adjustSize()
+        self.resize(self.label.size())
+
+
+# ---------------------------------------------------------------------------
+# 截止日期设置对话框（Fluent）：日历点选日期 + 下拉点选时间
+# （分钟颗粒度 15 分钟），全程免键盘输入；可勾选“无截止日期”仅标记为任务。
+# ---------------------------------------------------------------------------
+class DeadlineDialog(MessageBoxBase):
+    MINUTES = ("00", "15", "30", "45")
+
+    def __init__(self, parent=None, current=None):
+        super().__init__(parent)
+        self.titleLabel = QLabel("转为任务", self.widget)
+        self.titleLabel.setObjectName("titleLabel")
+        self.viewLayout.addWidget(self.titleLabel)
+
+        self.date_picker = CalendarPicker(self.widget)
+        self.viewLayout.addWidget(self.date_picker)
+
+        time_row = QHBoxLayout()
+        time_row.addWidget(BodyLabel("截止时间：", self.widget))
+        self.hour_box = ComboBox(self.widget)
+        self.hour_box.addItems(["{:02d}".format(h) for h in range(24)])
+        self.minute_box = ComboBox(self.widget)
+        self.minute_box.addItems(list(self.MINUTES))
+        time_row.addWidget(self.hour_box)
+        time_row.addWidget(BodyLabel(":", self.widget))
+        time_row.addWidget(self.minute_box)
+        time_row.addStretch(1)
+        self.viewLayout.addLayout(time_row)
+
+        # 预设：已有截止日期则回填；否则默认今天 + 下一个 15 分钟整点
+        dt = parse_deadline(current)
+        if dt is None:
+            nxt = datetime.now() + timedelta(minutes=15)
+            dt = nxt.replace(minute=nxt.minute // 15 * 15,
+                             second=0, microsecond=0)
+        self.date_picker.setDate(QDate(dt.year, dt.month, dt.day))
+        self.hour_box.setCurrentIndex(dt.hour)
+        self.minute_box.setCurrentIndex(dt.minute // 15)
+
+        self.no_ddl = CheckBox("无截止日期（仅标记为任务）", self.widget)
+        self.no_ddl.toggled.connect(self._toggle_pickers)
+        self.viewLayout.addWidget(self.no_ddl)
+
+        self.yesButton.setText("确定")
+        self.cancelButton.setText("取消")
+
+    def _toggle_pickers(self, checked):
+        self.date_picker.setEnabled(not checked)
+        self.hour_box.setEnabled(not checked)
+        self.minute_box.setEnabled(not checked)
+
+    def deadline(self):
+        """确认后调用：返回 "YYYY-MM-DD HH:MM"；勾选无截止日期时返回 None。"""
+        if self.no_ddl.isChecked():
+            return None
+        d = self.date_picker.getDate()
+        return "{:04d}-{:02d}-{:02d} {}:{}".format(
+            d.year(), d.month(), d.day(),
+            self.hour_box.currentText(), self.minute_box.currentText(),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 创造记忆 / 设置提醒的输入对话框（Fluent）
+# ---------------------------------------------------------------------------
+class MemoryDialog(MessageBoxBase):
+    """创造记忆：单行文本输入。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.titleLabel = QLabel("创造记忆", self.widget)
+        self.titleLabel.setObjectName("titleLabel")
+        self.viewLayout.addWidget(self.titleLabel)
+        self.viewLayout.addWidget(BodyLabel("想让要记住什么？", self.widget))
+        self.line_edit = LineEdit(self.widget)
+        self.line_edit.setPlaceholderText("写点什么吧……")
+        self.viewLayout.addWidget(self.line_edit)
+        self.yesButton.setText("记住")
+        self.cancelButton.setText("取消")
+
+    def text(self):
+        return self.line_edit.text().strip()
+
+
+class ReminderDialog(MessageBoxBase):
+    """设置提醒：分为“要计时”和“要闹钟”两个区块，使用堆叠控件保持尺寸稳定。"""
+
+    MINUTES = ("{:02d}".format(m) for m in range(60))
+
+    def __init__(self, parent=None, default_minutes=15):
+        super().__init__(parent)
+        self.titleLabel = QLabel("设置提醒", self.widget)
+        self.titleLabel.setObjectName("titleLabel")
+        self.viewLayout.addWidget(self.titleLabel)
+
+        # 模式选择
+        mode_row = QHBoxLayout()
+        self.timer_radio = RadioButton("要计时", self.widget)
+        self.alarm_radio = RadioButton("要闹钟", self.widget)
+        self.timer_radio.setChecked(True)
+        self.timer_radio.toggled.connect(self._on_mode_changed)
+        self.alarm_radio.toggled.connect(self._on_mode_changed)
+        mode_row.addWidget(self.timer_radio)
+        mode_row.addWidget(self.alarm_radio)
+        mode_row.addStretch(1)
+        self.viewLayout.addLayout(mode_row)
+
+        # 使用 QStackedWidget 固定面板尺寸，模式切换时控件不会位移
+        self.stack = QStackedWidget(self.widget)
+        self.viewLayout.addWidget(self.stack)
+
+        # 要计时
+        self.timer_widget = QWidget(self.widget)
+        t = QHBoxLayout(self.timer_widget)
+        t.setContentsMargins(0, 0, 0, 0)
+        t.addWidget(BodyLabel("倒计时分钟数：", self.timer_widget))
+        self.spin = SpinBox(self.timer_widget)
+        self.spin.setRange(1, 24 * 60)
+        self.spin.setValue(default_minutes)
+        t.addWidget(self.spin)
+        t.addStretch(1)
+        self.stack.addWidget(self.timer_widget)
+
+        # 要闹钟
+        self.alarm_widget = QWidget(self.widget)
+        a = QHBoxLayout(self.alarm_widget)
+        a.setContentsMargins(0, 0, 0, 0)
+        a.addWidget(BodyLabel("闹钟时刻：", self.alarm_widget))
+        self.hour_box = ComboBox(self.alarm_widget)
+        self.hour_box.addItems(["{:02d}".format(h) for h in range(24)])
+        self.minute_box = ComboBox(self.alarm_widget)
+        self.minute_box.addItems(["{:02d}".format(m) for m in range(60)])
+        a.addWidget(self.hour_box)
+        a.addWidget(BodyLabel(":", self.alarm_widget))
+        a.addWidget(self.minute_box)
+        a.addStretch(1)
+        self.stack.addWidget(self.alarm_widget)
+
+        # 默认下一个整分钟
+        nxt = datetime.now() + timedelta(minutes=1)
+        nxt = nxt.replace(second=0, microsecond=0)
+        self.hour_box.setCurrentIndex(nxt.hour)
+        self.minute_box.setCurrentIndex(nxt.minute)
+
+        self.yesButton.setText("开始")
+        self.cancelButton.setText("取消")
+        self._on_mode_changed()
+
+    def _on_mode_changed(self, _=None):
+        self.stack.setCurrentIndex(0 if self.timer_radio.isChecked() else 1)
+
+    def is_timer(self):
+        return self.timer_radio.isChecked()
+
+    def end_time(self):
+        """返回目标提醒时刻（datetime）。"""
+        if self.is_timer():
+            return datetime.now() + timedelta(minutes=self.spin.value())
+        hour = int(self.hour_box.currentText())
+        minute = int(self.minute_box.currentText())
+        now = datetime.now()
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        return target
+
+
+# ---------------------------------------------------------------------------
+# 记忆 / 待办清单窗口（Fluent）：便签条样式收纳全部记忆，
+# 支持转任务、完成、删除、拖拽排序、右键复制。
+# ---------------------------------------------------------------------------
+class NoteContainer(QWidget):
+    """承载便签的容器。"""
+
+    def __init__(self, todo_window, parent=None):
+        super().__init__(parent)
+        self.todo_window = todo_window
+
+
+class NoteFrame(QFrame):
+    """单条记忆便签：支持右键复制、左键拖拽排序。"""
+
+    def __init__(self, mem, todo_window, parent=None):
+        super().__init__(parent)
+        self.mem = mem
+        self.todo_window = todo_window
+        self.setMouseTracking(True)
+        self._drag_start = None
+        self._drag_offset = None
+        self._dragging = False
+        self._build_ui()
+
+    def _build_ui(self):
+        color = self.mem.get("color") or NOTE_COLORS[0]
+        self.setStyleSheet(
+            "QFrame {"
+            " background-color: %s;"
+            " border: none;"
+            " border-radius: 10px;"
+            " }"
+            "QFrame:hover { background-color: %s; }" % (color, color)
+        )
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 8, 10, 8)
+        v.setSpacing(4)
+
+        text_label = QLabel(self.mem.get("text", ""), self)
+        text_label.setTextFormat(Qt.PlainText)
+        text_label.setWordWrap(True)
+        text_label.setStyleSheet(
+            "color: %s; background-color: transparent;" % _darker_color(color)
+        )
+        font = text_label.font()
+        font.setPointSize(10)
+        if self.mem.get("done"):
+            font.setStrikeOut(True)
+        text_label.setFont(font)
+        v.addWidget(text_label)
+
+        meta = [self.mem.get("ts", "")]
+        if self.mem.get("is_task"):
+            meta.append("已完成" if self.mem.get("done") else "任务")
+            if self.mem.get("deadline"):
+                meta.append("截止 " + self.mem["deadline"])
+        meta_label = QLabel(" · ".join(p for p in meta if p), self)
+        meta_label.setStyleSheet("color: rgba(0, 0, 0, 120); font-size: 11px;")
+        v.addWidget(meta_label)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(6)
+        if not self.mem.get("is_task"):
+            btn_task = PushButton(FluentIcon.FLAG, "转为任务", self)
+            btn_task.clicked.connect(lambda _=False: self.todo_window._convert_to_task(self.mem))
+            btns.addWidget(btn_task)
+        elif not self.mem.get("done"):
+            btn_done = PushButton(FluentIcon.ACCEPT, "完成任务", self)
+            btn_done.clicked.connect(lambda _=False: self.todo_window._complete_task(self.mem))
+            btns.addWidget(btn_done)
+            btn_ddl = TransparentToolButton(FluentIcon.DATE_TIME, self)
+            btn_ddl.setToolTip("修改截止日期")
+            btn_ddl.clicked.connect(lambda _=False: self.todo_window._edit_deadline(self.mem))
+            btns.addWidget(btn_ddl)
+        else:
+            btn_reopen = PushButton(FluentIcon.RETURN, "恢复任务", self)
+            btn_reopen.clicked.connect(lambda _=False: self.todo_window._reopen_task(self.mem))
+            btns.addWidget(btn_reopen)
+        btns.addStretch(1)
+        btn_del = TransparentToolButton(FluentIcon.DELETE, self)
+        btn_del.setToolTip("删除")
+        btn_del.clicked.connect(lambda _=False: self.todo_window._delete(self.mem))
+        btns.addWidget(btn_del)
+        v.addLayout(btns)
+
+    def _is_on_button(self, pos):
+        child = self.childAt(pos)
+        while child is not None:
+            if isinstance(child, (PushButton, TransparentToolButton)):
+                return True
+            child = child.parentWidget()
+        return False
+
+    def contextMenuEvent(self, event):
+        text = self.mem.get("text", "")
+        if text:
+            QGuiApplication.clipboard().setText(text)
+            self.todo_window.show_copy_feedback()
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and not self._is_on_button(event.position().toPoint()):
+            self._drag_start = event.position().toPoint()
+            self._drag_offset = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if not (event.buttons() & Qt.LeftButton) or self._drag_start is None:
+            super().mouseMoveEvent(event)
+            return
+        if (event.position().toPoint() - self._drag_start).manhattanLength() < 8:
+            super().mouseMoveEvent(event)
+            return
+        if not self._dragging:
+            self._dragging = True
+            self.grabMouse()
+            self.setCursor(Qt.ClosedHandCursor)
+            self.todo_window._show_ghost(self, event.globalPosition().toPoint())
+        self.todo_window._move_ghost(event.globalPosition().toPoint())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            if self._dragging:
+                self._dragging = False
+                self.releaseMouse()
+                self.unsetCursor()
+                global_pos = event.globalPosition().toPoint()
+                container_pos = self.todo_window.container.mapFromGlobal(global_pos)
+                new_idx = self.todo_window._visual_index_at_y(container_pos.y(), exclude_mem=self.mem)
+                self.todo_window._reorder_mem(self.mem, new_idx)
+                self.todo_window._hide_ghost()
+                self._drag_start = None
+                self._drag_offset = None
+                event.accept()
+                return
+            self._drag_start = None
+            self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+
+class TodoWindow(QWidget):
+    def __init__(self, pet):
+        super().__init__(None)
+        self.pet = pet
+        self.setWindowTitle("雲储存")
+        self.resize(430, 580)
+        if not pet.windowIcon().isNull():
+            self.setWindowIcon(pet.windowIcon())
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+
+        header = QHBoxLayout()
+        self.summary_label = StrongBodyLabel(self)
+        header.addWidget(self.summary_label, 1)
+        clear_btn = PushButton(FluentIcon.DELETE, "清空记忆", self)
+        clear_btn.clicked.connect(self._clear_memories)
+        header.addWidget(clear_btn)
+        ddl_btn = PushButton(FluentIcon.CALENDAR, "    DDL一览", self)
+        ddl_btn.setStyleSheet(
+            "QPushButton { background-color: #96B5DD; color: #000000; border: none; border-radius: 5px; padding: 5px 20px; }"
+        )
+        ddl_btn.clicked.connect(self._show_ddl_overview)
+        header.addWidget(ddl_btn)
+        root.addLayout(header)
+
+        self.scroll = SmoothScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.container = NoteContainer(self)
+        self.notes_layout = QVBoxLayout(self.container)
+        self.notes_layout.setContentsMargins(2, 2, 2, 2)
+        self.notes_layout.setSpacing(8)
+        self.notes_layout.addStretch(1)
+        self.scroll.setWidget(self.container)
+        root.addWidget(self.scroll, 1)
+
+        self.refresh()
+        self._drag_ghost = QLabel(None)
+        self._drag_ghost.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool)
+        self._drag_ghost.setAttribute(Qt.WA_TranslucentBackground)
+        self._drag_ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._drag_ghost.setWindowOpacity(0.75)
+        self._drag_ghost.hide()
+        self.setStyleSheet("QWidget { background-color: #FAFAFA; }")
+        _apply_material(self)
+
+    def hideEvent(self, event):
+        self._hide_ghost()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._hide_ghost()
+        super().closeEvent(event)
+
+    def _display_items(self):
+        """展示顺序：最新一条排在最前。"""
+        return list(reversed(list(self.pet.memories)))
+
+    def _show_ghost(self, note, global_pos):
+        """显示拖拽便签的半透明浮层。"""
+        self._ghost_offset = note._drag_offset
+        pixmap = note.grab()
+        self._drag_ghost.setPixmap(pixmap)
+        self._drag_ghost.resize(pixmap.size())
+        self._drag_ghost.move(global_pos - self._ghost_offset)
+        self._drag_ghost.show()
+        self._drag_ghost.raise_()
+
+    def _move_ghost(self, global_pos):
+        """让拖拽浮层跟随鼠标。"""
+        if self._drag_ghost.isVisible():
+            self._drag_ghost.move(global_pos - self._ghost_offset)
+
+    def _hide_ghost(self):
+        """隐藏并清理拖拽浮层。"""
+        self._drag_ghost.hide()
+        self._drag_ghost.clear()
+
+    def _reorder_mem(self, mem, visual_idx):
+        """将记忆 mem 调整到视觉索引 visual_idx（0 为最新一条）。"""
+        display = self._display_items()
+        old_idx = None
+        for i, m in enumerate(display):
+            if m is mem:
+                old_idx = i
+                break
+        if old_idx is None or old_idx == visual_idx:
+            return
+        display.pop(old_idx)
+        if visual_idx > old_idx:
+            visual_idx -= 1
+        display.insert(visual_idx, mem)
+        self.pet.memories = deque(reversed(display), maxlen=333)
+        self.pet.memories_changed()
+
+    def _show_ddl_overview(self):
+        tasks = [
+            m for m in self.pet.memories
+            if m.get("is_task") and not m.get("done") and m.get("deadline")
+        ]
+        if not tasks:
+            box = MessageBox("DDL 一览", "还没有设置截止日期的任务。", self)
+            box.hideCancelButton()
+            QTimer.singleShot(DIALOG_AUTOCLOSE_MS, box.reject)
+            box.exec()
+            return
+        now = datetime.now()
+        today = now.date()
+        lines = []
+        for m in sorted(
+            tasks, key=lambda x: parse_deadline(x["deadline"]) or datetime.max
+        ):
+            dt = parse_deadline(m["deadline"])
+            if dt is None:
+                suffix = "日期无法解析"
+            elif dt <= now:
+                overdue_days = (today - dt.date()).days
+                suffix = (
+                    "已过期 {} 天".format(overdue_days)
+                    if overdue_days > 0 else "已过期"
+                )
+            elif dt.date() == today:
+                suffix = "今天截止！"
+            else:
+                suffix = "剩 {} 天".format((dt.date() - today).days)
+            lines.append("{} · {} · {}".format(m["deadline"], m["text"], suffix))
+        box = MessageBox(
+            "DDL 一览",
+            "未完成任务的截止日期（按时间排序）：\n\n" + "\n".join(lines),
+            self,
+        )
+        box.hideCancelButton()
+        QTimer.singleShot(DIALOG_AUTOCLOSE_MS, box.reject)
+        box.exec()
+
+    def _visual_index_at_y(self, y, exclude_mem=None):
+        """根据 y 坐标找到 notes_layout 中对应的视觉索引。"""
+        for i in range(self.notes_layout.count() - 1):
+            w = self.notes_layout.itemAt(i).widget()
+            if w is None:
+                continue
+            if exclude_mem is not None and getattr(w, "mem", None) is exclude_mem:
+                continue
+            geo = w.geometry()
+            if y < geo.center().y():
+                return i
+        return self.notes_layout.count() - 1
+
+    def refresh(self):
+        while self.notes_layout.count() > 1:
+            item = self.notes_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        memories = list(self.pet.memories)
+        tasks = [m for m in memories if m.get("is_task")]
+        undone = [m for m in tasks if not m.get("done")]
+        self.summary_label.setText(
+            "共 {} 条记忆 · 任务 {} 项（未完成 {}）".format(
+                len(memories), len(tasks), len(undone)
+            )
+        )
+
+        items = self._display_items()
+        if not items:
+            empty = QLabel("现在还没有任何记忆。", self.container)
+            empty.setAlignment(Qt.AlignCenter)
+            self.notes_layout.insertWidget(0, empty)
+            return
+        for pos, mem in enumerate(items):
+            note = NoteFrame(mem, self, self.container)
+            self.notes_layout.insertWidget(pos, note)
+
+    def show_copy_feedback(self):
+        """在雲储存窗口底部居中显示已复制反馈，约 3.33 秒后自动消失。"""
+        if not hasattr(self, "_copy_feedback"):
+            self._copy_feedback = QLabel("✔️已复制", self)
+            self._copy_feedback.setStyleSheet(
+                "QLabel { color: #96B5DD; background-color: rgba(255,255,255,220); "
+                "border-radius: 8px; padding: 5px 12px; font-size: 12px; }"
+            )
+            self._copy_feedback.adjustSize()
+        self._copy_feedback.move(
+            (self.width() - self._copy_feedback.width()) // 2,
+            self.height() - self._copy_feedback.height() - 25,
+        )
+        self._copy_feedback.show()
+        self._copy_feedback.raise_()
+        QTimer.singleShot(3330, self._copy_feedback.hide)
+
+    def _clear_memories(self):
+        self.pet._clear_memory(parent=self)
+
+    def _convert_to_task(self, mem):
+        dlg = DeadlineDialog(self, current=mem.get("deadline"))
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        mem["deadline"] = dlg.deadline()
+        mem["is_task"] = True
+        mem["done"] = False
+        self.pet.memories_changed()
+
+    def _edit_deadline(self, mem):
+        dlg = DeadlineDialog(self, current=mem.get("deadline"))
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        mem["deadline"] = dlg.deadline()
+        self.pet.memories_changed()
+
+    def _complete_task(self, mem):
+        mem["done"] = True
+        self.pet.memories_changed()
+        self.pet.play_celebration()
+
+    def _reopen_task(self, mem):
+        mem["done"] = False
+        self.pet.memories_changed()
+
+    def _delete(self, mem):
+        self.pet.delete_memory(mem)
+
+    def _move(self, mem, up):
+        self.pet.move_memory(mem, up)
+
+
+# ---------------------------------------------------------------------------
+# 设置面板（Fluent）：左侧竖排“通用 / 关于”标签页，入口在系统托盘菜单。
+# ---------------------------------------------------------------------------
+class GeneralPage(QWidget):
+    """通用设置：桌宠始终置顶、开机自动启动。"""
+
+    def __init__(self, pet, parent=None):
+        super().__init__(parent)
+        self.setObjectName("general")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(14)
+        layout.addWidget(TitleLabel("通用", self))
+
+        top_card = SimpleCardWidget(self)
+        top_row = QHBoxLayout(top_card)
+        top_row.setContentsMargins(16, 12, 16, 12)
+        top_row.addWidget(BodyLabel("始终置顶", top_card))
+        top_row.addStretch(1)
+        self.top_switch = SwitchButton(top_card)
+        self.top_switch.setOnText("开")
+        self.top_switch.setOffText("关")
+        self.top_switch.setChecked(pet.settings.get("always_on_top", True))
+        self.top_switch.checkedChanged.connect(pet.apply_always_on_top)
+        top_row.addWidget(self.top_switch)
+        layout.addWidget(top_card)
+
+        start_card = SimpleCardWidget(self)
+        start_row = QHBoxLayout(start_card)
+        start_row.setContentsMargins(16, 12, 16, 12)
+        start_row.addWidget(BodyLabel("开机自启", start_card))
+        start_row.addStretch(1)
+        self.start_switch = SwitchButton(start_card)
+        self.start_switch.setOnText("开")
+        self.start_switch.setOffText("关")
+        self.start_switch.setChecked(pet.settings.get("auto_start", False))
+        self.start_switch.checkedChanged.connect(pet.apply_auto_start)
+        start_row.addWidget(self.start_switch)
+        layout.addWidget(start_card)
+
+        feed_card = SimpleCardWidget(self)
+        feed_row = QHBoxLayout(feed_card)
+        feed_row.setContentsMargins(16, 12, 16, 12)
+        feed_row.addWidget(BodyLabel("投喂文件（删除至回收站）", feed_card))
+        feed_row.addStretch(1)
+        self.feed_switch = SwitchButton(feed_card)
+        self.feed_switch.setOnText("开")
+        self.feed_switch.setOffText("关")
+        self.feed_switch.setChecked(pet.settings.get("file_feed", True))
+        self.feed_switch.checkedChanged.connect(pet.apply_file_feed)
+        feed_row.addWidget(self.feed_switch)
+        layout.addWidget(feed_card)
+
+        click_card = SimpleCardWidget(self)
+        click_row = QHBoxLayout(click_card)
+        click_row.setContentsMargins(16, 12, 16, 12)
+        click_row.addWidget(BodyLabel("鼠标穿透", click_card))
+        click_row.addStretch(1)
+        self.click_switch = SwitchButton(click_card)
+        self.click_switch.setOnText("开")
+        self.click_switch.setOffText("关")
+        self.click_switch.setChecked(pet.settings.get("click_through", False))
+        self.click_switch.checkedChanged.connect(pet.apply_click_through)
+        click_row.addWidget(self.click_switch)
+        layout.addWidget(click_card)
+
+        layout.addStretch(1)
+
+
+class AboutPage(QWidget):
+    """关于：版本、日期、制作信息与功能描述。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("about")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(8)
+        layout.addWidget(TitleLabel(APP_NAME, self))
+        layout.addWidget(
+            StrongBodyLabel(
+                "v{} · 更新于 {}".format(APP_VERSION, APP_DATE), self
+            )
+        )
+        layout.addSpacing(8)
+        desc_lines = [
+            "功能描述：",
+            "· 拖动桌宠：按住鼠标左键以拖动桌宠。",
+            "· 点击连击：单击/双击/连续单击，触发不同反应。",
+            "· 投喂文件：拖动文件到桌宠身上，投喂桌宠（可在设置关闭）。",
+            "· 存入记忆：拖动文本到桌宠身上，将内容存入雲储存。",
+            "· 悬停互动：鼠标在桌宠上停留片刻，概率触发互动。",
+            "· 滚轮互动：在桌宠上操作滚轮，请要喝奶茶，或为要打call。",
+            "· 边缘停靠：把桌宠拖到屏幕四边，她会扒着边缘探头或躲进纸箱。",
+            "· 创造记忆：右键桌宠，点“创造记忆”可新增一条记忆。",
+            "· 雲储存：右键桌宠，在“雲储存”管理记忆/设为任务/总览DDL/右键复制",
+            "· 雲磁带：右键桌宠，在“雲磁带”收听要的歌切等投稿（可在设置更改）。",
+            "· 定时提醒：右键桌宠，点“设置提醒”可设定“要计时”或“要闹钟”。",
+            "· B站提醒：自动检测要的新动态与开播（可在设置关闭）；中键点桌宠可触发检测。",
+            "· 系统托盘：系统托盘的右键提供显示/设置/退出。",
+            "· 隐藏桌宠：右键桌宠，可选择隐藏桌宠。",
+            "· 鼠标穿透：右键桌宠，可选择鼠标穿透，桌宠不再响应鼠标；在设置中关闭。",
+            "· 刷新动作：按下 F5，在电脑刷新的同时，桌宠会帮忙擦下屏幕。",
+            "· 昼夜待机：白天待机时戳戳，深夜待机时呼呼大睡。",
+            "· 放置动作：待机时间久了，桌宠有概率主动尝试互动。",
+        ]
+        desc = BodyLabel("\n".join(desc_lines), self)
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+        layout.addSpacing(8)
+        layout.addWidget(
+            CaptionLabel(
+                "制作人员：雲记忆（零赫兹0Hz、是v_flower捏、Rakka647、落单末格、豆苗哒诺哒、Sakulaigii）",
+                self,
+            )
+        )
+        layout.addWidget(CaptionLabel("GIF版权归画师 @春也Haruya 所有", self))
+        layout.addStretch(1)
+
+
+class NetworkPage(QWidget):
+    """网络设置：新动态/开播提醒与雲磁带来源/缓存。"""
+
+    DEFAULT_FAV_URL = DEFAULT_SETTINGS["cloud_tape_fav_url"]
+
+    def __init__(self, pet, parent=None):
+        super().__init__(parent)
+        self.setObjectName("network")
+        self.pet = pet
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(14)
+
+        # B站新动态 / 开播提醒
+        layout.addWidget(TitleLabel("B站新动态 / 开播提醒", self))
+        reminder_card = SimpleCardWidget(self)
+        reminder_layout = QVBoxLayout(reminder_card)
+        reminder_layout.setContentsMargins(16, 12, 16, 12)
+        reminder_layout.setSpacing(10)
+
+        switch_row = QHBoxLayout()
+        switch_row.addWidget(BodyLabel("后台自动查询", reminder_card))
+        switch_row.addStretch(1)
+        self.reminder_switch = SwitchButton(reminder_card)
+        self.reminder_switch.setOnText("开")
+        self.reminder_switch.setOffText("关")
+        self.reminder_switch.setChecked(pet.settings.get("bilibili_reminder", True))
+        self.reminder_switch.checkedChanged.connect(self._on_reminder_toggled)
+        switch_row.addWidget(self.reminder_switch)
+        reminder_layout.addLayout(switch_row)
+
+        self.interval_row = QHBoxLayout()
+        self.interval_row.addWidget(BodyLabel("非高峰查询间隔（分钟）", reminder_card))
+        self.interval_row.addStretch(1)
+        self.interval_spin = SpinBox(reminder_card)
+        self.interval_spin.setRange(1, 60)
+        self.interval_spin.setValue(pet.settings.get("bilibili_poll_interval_min", 10))
+        self.interval_spin.valueChanged.connect(self._save_reminder)
+        self.interval_row.addWidget(self.interval_spin)
+        reminder_layout.addLayout(self.interval_row)
+
+        route_row = QHBoxLayout()
+        route_row.addWidget(BodyLabel("动态查询技术路线", reminder_card))
+        route_row.addStretch(1)
+        self.route_group = QButtonGroup(reminder_card)
+        self.route_edge = RadioButton("Edge 无头浏览器", reminder_card)
+        self.route_requests = RadioButton("requests/WBI 接口", reminder_card)
+        self.route_group.addButton(self.route_edge)
+        self.route_group.addButton(self.route_requests)
+        self.route_group.setExclusive(True)
+        if pet.settings.get("bilibili_route", "edge") == "requests":
+            self.route_requests.setChecked(True)
+        else:
+            self.route_edge.setChecked(True)
+        self.route_edge.toggled.connect(self._save_route)
+        self.route_requests.toggled.connect(self._save_route)
+        route_row.addWidget(self.route_edge)
+        route_row.addWidget(self.route_requests)
+        reminder_layout.addLayout(route_row)
+        layout.addWidget(reminder_card)
+
+        # 雲磁带
+        layout.addWidget(TitleLabel("雲磁带", self))
+        url_card = SimpleCardWidget(self)
+        url_layout = QVBoxLayout(url_card)
+        url_layout.setContentsMargins(16, 12, 16, 12)
+        url_layout.setSpacing(8)
+
+        url_layout.addWidget(BodyLabel("歌切收藏夹URL 或 歌切合集URL", url_card))
+
+        self.url_edit = LineEdit(url_card)
+        self.url_edit.setText(pet.settings.get("cloud_tape_fav_url", ""))
+        self.url_edit.setPlaceholderText(
+            "https://space.bilibili.com/.../favlist?fid=... 或 .../lists/...?type=season"
+        )
+        url_layout.addWidget(self.url_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.default_btn = PushButton("恢复默认", url_card)
+        self.default_btn.clicked.connect(self._restore_default_url)
+        btn_row.addWidget(self.default_btn)
+        self.apply_btn = PushButton("应用自定义", url_card)
+        self.apply_btn.clicked.connect(self._apply_url)
+        btn_row.addWidget(self.apply_btn)
+        self.clear_btn = PushButton("清空", url_card)
+        self.clear_btn.clicked.connect(self._clear_url)
+        btn_row.addWidget(self.clear_btn)
+        url_layout.addLayout(btn_row)
+        layout.addWidget(url_card)
+
+        note = CaptionLabel(
+            "请确保填入的收藏夹处于公开状态（播放器无法访问私密收藏夹）", self
+        )
+        note.setStyleSheet("color: #888888;")
+        layout.addWidget(note)
+
+        limit_card = SimpleCardWidget(self)
+        limit_row = QHBoxLayout(limit_card)
+        limit_row.setContentsMargins(16, 12, 16, 12)
+        limit_row.addWidget(BodyLabel("本地缓存数量上限", limit_card))
+        limit_row.addStretch(1)
+        self.limit_spin = SpinBox(limit_card)
+        self.limit_spin.setRange(1, 50)
+        self.limit_spin.setValue(pet.settings.get("cloud_tape_cache_limit", 5))
+        self.limit_spin.valueChanged.connect(self._save_cloud_tape)
+        limit_row.addWidget(self.limit_spin)
+        layout.addWidget(limit_card)
+
+        # 按当前设置同步间隔行可见性
+        self._on_reminder_toggled()
+
+        layout.addStretch(1)
+
+    def _on_reminder_toggled(self):
+        """后台自动查询开关切换：保存设置并同步非高峰间隔行的可见性。"""
+        self._save_reminder()
+        on = self.reminder_switch.isChecked()
+        # 隐藏/显示整行；同时禁用输入框作为二次保护
+        self.interval_row.setEnabled(on)
+        # 通过父控件可见性实现整行隐藏（QLayout 本身无 setVisible，操作其管理的父卡片内占位）
+        for i in range(self.interval_row.count()):
+            item = self.interval_row.itemAt(i)
+            if item and item.widget():
+                item.widget().setVisible(on)
+
+    def _save_reminder(self):
+        self.pet.settings["bilibili_reminder"] = self.reminder_switch.isChecked()
+        self.pet.settings["bilibili_poll_interval_min"] = self.interval_spin.value()
+        save_settings(self.pet.settings)
+
+    def _save_route(self):
+        route = "requests" if self.route_requests.isChecked() else "edge"
+        if self.pet.settings.get("bilibili_route", "edge") == route:
+            return
+        self.pet.settings["bilibili_route"] = route
+        save_settings(self.pet.settings)
+        self.pet.reset_bilibili_client()
+
+    def _apply_url(self):
+        self._save_cloud_tape()
+
+    def _restore_default_url(self):
+        self.url_edit.setText(self.DEFAULT_FAV_URL)
+        self._save_cloud_tape()
+
+    def _clear_url(self):
+        self.url_edit.setText("")
+        self._save_cloud_tape()
+
+    def _save_cloud_tape(self):
+        self.pet.settings["cloud_tape_fav_url"] = self.url_edit.text().strip()
+        self.pet.settings["cloud_tape_cache_limit"] = self.limit_spin.value()
+        save_settings(self.pet.settings)
+        if self.pet._cloud_tape is not None:
+            self.pet._cloud_tape._fetcher.set_fav_url(
+                self.pet.settings["cloud_tape_fav_url"]
+            )
+            self.pet._cloud_tape._fetcher.set_cache_limit(
+                self.pet.settings["cloud_tape_cache_limit"]
+            )
+
+
+class SettingsWindow(FluentWindow):
+    """设置面板：左侧竖排标签页导航。"""
+
+    def __init__(self, pet):
+        super().__init__()
+        self.setWindowTitle("设置")
+        if not pet.windowIcon().isNull():
+            self.setWindowIcon(pet.windowIcon())
+        self.resize(600, 480)
+        self.general_page = GeneralPage(pet, self)
+        self.network_page = NetworkPage(pet, self)
+        self.about_page = AboutPage(self)
+        self.addSubInterface(self.general_page, FluentIcon.SETTING, "通用")
+        self.addSubInterface(
+            self.network_page, FluentIcon.GLOBE, "网络"
+        )
+        self.addSubInterface(self.about_page, FluentIcon.INFO, "关于")
+        _apply_material(self)
+
+
+# ---------------------------------------------------------------------------
+# Fluent 材质（毛玻璃/亚克力）
+# ---------------------------------------------------------------------------
+def _apply_material(widget):
+    """为独立窗口尝试启用 Windows 11 DWM 亚克力背景效果。
+
+    不再设置背景色或开启透明属性，避免黑底/灰底问题。
+    调用方应自行设置合适的背景色。
+    """
+    try:
+        import ctypes
+
+        hwnd = int(widget.winId())
+        if hwnd and sys.platform == "win32":
+            DWMWA_SYSTEMBACKDROP_TYPE = 38
+            DWMSBT_TRANSIENTWINDOW = 3
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                ctypes.byref(ctypes.c_int(DWMSBT_TRANSIENTWINDOW)),
+                ctypes.sizeof(ctypes.c_int),
+            )
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# 桌宠主窗口
+# ---------------------------------------------------------------------------
+class PetWindow(QWidget):
+    f5_pressed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.settings = load_settings()
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        if self.settings.get("always_on_top", True):
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAcceptDrops(True)
+        self.setWindowTitle(APP_NAME)
+
+        self.label = QLabel(self)
+
+        self.state = None
+        self.player = None
+        self.tray = None  # main() 中注入，用于倒计时气泡通知
+        self.memories = deque(maxlen=333)
+        self._load_memories()
+
+        self._drag_offset = None
+        self._press_pos = None
+        self._dragged = False
+        self._pending_shout = False
+        self._suppress_click = False  # 双击后忽略紧随的第二次松手，避免多计一次互动
+        self._wall_edge = None        # 当前停靠的边缘（WALL 状态下有效）
+
+        # 10 秒时间窗口内的连击互动计数（1 摸头 / 2 变态 / 3 慌 / 4+ 生气）；
+        # 处于反应状态中时窗口缩短为 5 秒（见 _play_click_reaction）
+        self._click_count = 0
+        self._interaction_timer = QTimer(self)
+        self._interaction_timer.setSingleShot(True)
+        self._interaction_timer.timeout.connect(self._reset_click_count)
+
+        # 单击延迟判定（区分单击/双击）
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.timeout.connect(self._on_single_click)
+
+        # 悬停互动：停留 2 秒后等概率触发“贴贴”或“我喜欢你”
+        self._hover_stick_timer = QTimer(self)
+        self._hover_stick_timer.setSingleShot(True)
+        self._hover_stick_timer.timeout.connect(self._on_hover_stick)
+        self._last_hover_trigger = 0.0
+
+        # 空闲计时器：1 分钟无交互则掷稀有动画
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setSingleShot(True)
+        self._idle_timer.timeout.connect(self._on_idle_timeout)
+
+        # 昼夜切换检查
+        self._clock_timer = QTimer(self)
+        self._clock_timer.timeout.connect(self._check_time)
+        self._clock_timer.start(CLOCK_CHECK_MS)
+
+        # 倒计时提醒：前台可视，每秒刷新一次
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.timeout.connect(self._countdown_tick)
+        self._countdown_end = None
+
+        # 气泡 / 倒计时浮层与待办窗口（跟随“始终置顶”设置）
+        on_top = self.settings.get("always_on_top", True)
+        self._bubble = BubbleWidget(self, on_top=on_top)
+        self._countdown_widget = CountdownWidget(self, on_top=on_top)
+        self._todo = None
+        self._cloud_tape = None
+        self._settings_window = None
+        self._last_ddl_remind = None
+        self._alert_dialog = None
+
+        # B站动态/直播提醒：由 main() 注入并启动后台线程
+        self._monitor = None
+
+        self.f5_pressed.connect(lambda: self._play_action("clean"))
+
+        self.apply_click_through(self.settings.get("click_through", False))
+        self._enter_idle()
+
+    def set_monitor(self, monitor):
+        """注入 BilibiliMonitor 并连接提醒信号。"""
+        self._monitor = monitor
+        monitor.new_dynamic.connect(self._on_new_dynamic)
+        monitor.live_started.connect(self._on_live_started)
+
+    def reset_bilibili_client(self):
+        """B站查询技术路线切换后，让监控线程下次检查时重建客户端。"""
+        if self._monitor is not None:
+            self._monitor.reset_client()
+
+    def _on_new_dynamic(self, text, link):
+        """新动态提醒：先显示对话框，再播放 want；对话框优先级最高。"""
+        self._show_alert("要的新动态！", "『{}』".format(text), link or BILIBILI_DYNAMIC_URL)
+        self._play_action("want")
+
+    def _on_live_started(self):
+        """开播提醒：显示对话框。"""
+        self._show_alert("要开播！", "要开播啦！", BILIBILI_LIVE_URL)
+
+    def _show_alert(self, title, body, link):
+        """显示优先级最高的提醒对话框；已有对话框则先关闭。"""
+        if self._alert_dialog is not None:
+            self._alert_dialog.close()
+            self._alert_dialog.deleteLater()
+        dlg = AlertDialog(title, body, link, self)
+        self._alert_dialog = dlg
+        dlg.finished.connect(lambda: setattr(self, "_alert_dialog", None))
+        self._place_alert(dlg)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _place_alert(self, dlg):
+        """将提醒对话框居中到桌宠所在屏幕。"""
+        screen = QGuiApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        dlg.adjustSize()
+        dlg.move(
+            geo.center().x() - dlg.width() // 2,
+            geo.center().y() - dlg.height() // 2,
+        )
+
+    def _play_want(self):
+        """鼠标中键触发：播放 want 并立即检查一次动态。"""
+        if self._monitor is not None:
+            self._monitor.manual_check_dynamic()
+        self._play_action("want")
+
+    # ------------------------------------------------------------- 状态机
+    def _enter_idle(self):
+        self.state = IDLE_NIGHT if is_night() else IDLE_DAY
+        key = "idle_night" if self.state == IDLE_NIGHT else "idle_day"
+        self._play(ACTION_GIFS[key], loops=0)
+        self._idle_timer.start(random.randint(*IDLE_TIMEOUT_RANDOM) * 1000)
+        self._maybe_remind_ddl()
+
+    def _play_action(self, key, mirrored=False, state=ACTION):
+        self.state = state
+        self._play(ACTION_GIFS[key], loops=3, mirrored=mirrored)
+        self._show_action_line(key)
+
+    def _show_action_line(self, key):
+        """触发动作时显示一句要口吻的台词（有配文案的动作才有）。"""
+        # 若当前正在显示任务提醒/DDL 等优先气泡，或新动态/开播提醒对话框
+        if self._alert_dialog is not None and self._alert_dialog.isVisible():
+            return
+        if self._bubble.isVisible() and self._bubble.is_priority:
+            return
+        lines = ACTION_LINES.get(key)
+        if lines is None:
+            lines = RARE_LINES.get(key)
+        if lines and self.isVisible():
+            self._bubble.show_text(random.choice(lines))
+
+    def play_celebration(self):
+        """完成任务等值得庆祝的时刻：播放“点赞.gif”。"""
+        self._play_action("praise")
+
+    def _play(self, rel_path, loops, mirrored=False, flipped=False):
+        self._idle_timer.stop()
+        if self.player is not None:
+            self.player.stop()
+            try:
+                self.player.finished.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+            self.player.deleteLater()
+        player = GifPlayer(
+            resource_path(os.path.join("assets", rel_path)),
+            mirrored=mirrored,
+            flipped=flipped,
+            scale=DISPLAY_SCALE,
+            parent=self,
+        )
+        if player.is_empty:
+            player.deleteLater()
+            return
+        self.player = player
+        player.frame_ready.connect(self.label.setPixmap)
+        player.finished.connect(self._on_action_finished)
+        size = player.frame_size
+        self.resize(size)
+        self.label.resize(size)
+        player.play(loops)
+
+    def _on_action_finished(self):
+        # 倒计时在动画播放期间归零：补播“大叫.gif”
+        if self._pending_shout:
+            self._pending_shout = False
+            self._play_action("shout")
+            return
+        # 互动动作播完时若仍贴在屏幕边缘，恢复贴边停靠，否则回待机
+        self._check_edges(hover_resume=True)
+
+    def _on_idle_timeout(self):
+        roll = random.random()
+        for rel_path, threshold in RARE_POOL:
+            if roll > threshold:
+                self.state = RARE
+                self._play(rel_path, loops=3)
+                self._show_action_line(rel_path)
+                return
+        # 未命中任何阈值：继续空闲等待
+        self._idle_timer.start(random.randint(*IDLE_TIMEOUT_RANDOM) * 1000)
+
+    def _reset_idle_timer(self):
+        # 交互结束后重置空闲计时；动作/稀有动画播放期间由播完后的
+        # 归位逻辑负责重启，故此处仅处理待机状态
+        if self.state in (IDLE_DAY, IDLE_NIGHT):
+            self._idle_timer.start(random.randint(*IDLE_TIMEOUT_RANDOM) * 1000)
+
+    def _check_time(self):
+        # 仅在待机状态下直接切换；ACTION/RARE 等动画结束后自然切换
+        want = IDLE_NIGHT if is_night() else IDLE_DAY
+        if self.state in (IDLE_DAY, IDLE_NIGHT) and self.state != want:
+            self._enter_idle()
+
+    # ------------------------------------------------------------- 鼠标
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MiddleButton:
+            self._play_want()
+            return
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.globalPosition().toPoint()
+            self._drag_offset = (
+                event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            )
+            self._dragged = False
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is None or not (event.buttons() & Qt.LeftButton):
+            return
+        pos = event.globalPosition().toPoint()
+        if not self._dragged:
+            if (pos - self._press_pos).manhattanLength() < DRAG_THRESHOLD:
+                return
+            self._dragged = True
+            self._click_timer.stop()
+            # 拖动全程循环播放“上吊.gif”
+            self.state = DRAG
+            self._play(ACTION_GIFS["drag"], loops=0)
+            self._show_action_line("drag")
+        # 目标位置钳制在屏幕工作区内，避免窗口被拖出屏幕看不见
+        self.move(self._clamp_pos(pos - self._drag_offset, pos))
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return
+        if self._dragged:
+            self._dragged = False
+            self._drag_offset = None
+            self._check_edges()
+            # 拖动松手时立即关闭拖动文案气泡
+            self._bubble.hide()
+            # 拖动期间倒计时归零：松手后立即补播“大叫.gif”
+            if self._pending_shout:
+                self._pending_shout = False
+                self._play_action("shout")
+        elif self._suppress_click:
+            # 双击后的第二次松手：不再当作候选单击，也不再计数
+            self._suppress_click = False
+        elif (
+            self._press_pos is not None
+            and (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
+            < DRAG_THRESHOLD
+        ):
+            # 候选单击：先不计数，等待双击判定时间；
+            # 超时确认为单击后才计入连击窗口并给出反应，
+            # 否则若是双击（第一次松手不可能是计数后的状态），
+            # 计数器为 0 的孤立双击才能真正保持不计数
+            self._click_timer.start(QApplication.doubleClickInterval())
+        self._drag_offset = None
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._on_double_click()
+
+    def _on_double_click(self):
+        self._click_timer.stop()
+        self._suppress_click = True
+        if self._click_count == 0:
+            # 计数器为 0 时的孤立双击：直接触发“变态”，但不计数
+            self._play_action("shock")
+            return
+        self._register_interaction()
+        self._play_click_reaction()
+
+    def _register_interaction(self):
+        """累计一次点击互动，并重新开始 10 秒计数窗口。"""
+        self._click_count += 1
+        self._interaction_timer.start(CLICK_WINDOW_MS)
+
+    def _reset_click_count(self):
+        self._click_count = 0
+
+    def _click_reaction(self):
+        return CLICK_REACTIONS.get(min(self._click_count, 4), "angry")
+
+    def _play_click_reaction(self):
+        """播放当前连击次数对应的反应。
+
+        处于摸头/变态/慌/生气反应中：超过 5 秒没有互动即重置计数
+        （常规计数窗口为 10 秒）。
+        """
+        self._play_action(self._click_reaction())
+        self._interaction_timer.start(CLICK_REACTION_RESET_MS)
+
+    def _on_single_click(self):
+        # 双击判定时间已过，确认是单击：此刻才计入连击窗口
+        self._register_interaction()
+        self._play_click_reaction()
+        # 存在未完成任务时，弹出便签任务提醒
+        self._maybe_remind_task()
+
+    # ------------------------------------------------------------- 贴边停靠
+    def _clamp_pos(self, top_left, ref_point):
+        """把窗口左上角钳制在 ref_point 所在屏幕的工作区内。"""
+        screen = QGuiApplication.screenAt(ref_point)
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        x = min(max(top_left.x(), avail.left()), avail.right() - self.width() + 1)
+        y = min(max(top_left.y(), avail.top()), avail.bottom() - self.height() + 1)
+        return QPoint(x, y)
+
+    def _check_edges(self, hover_resume=False):
+        """拖动松手后（或动作播完后）检测四边缘：贴边甚至部分越出均判定为停靠。"""
+        screen = QGuiApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        geo = self.frameGeometry()
+        if geo.right() >= avail.right() - EDGE_TOLERANCE:
+            self._enter_wall("right", hover_resume)
+        elif geo.left() <= avail.left() + EDGE_TOLERANCE:
+            self._enter_wall("left", hover_resume)
+        elif geo.bottom() >= avail.bottom() - EDGE_TOLERANCE:
+            self._enter_wall("bottom", hover_resume)
+        elif geo.top() <= avail.top() + EDGE_TOLERANCE:
+            self._enter_wall("top", hover_resume)
+        else:
+            self._enter_idle()
+
+    def _enter_wall(self, edge, hover_resume=False):
+        """进入贴边停靠：左右扶墙（左侧镜像），上下纸箱（上侧颠倒）。
+
+        停靠初始定格在第 0 帧（桌宠藏在边缘后）；hover_resume 用于互动动作
+        播完后的恢复：若鼠标正悬停在桌宠身上则直接继续循环播放。
+        """
+        key, mirrored, flipped, _freeze = WALL_EDGES[edge]
+        self.state = WALL
+        self._wall_edge = edge
+        self._play(ACTION_GIFS[key], loops=0, mirrored=mirrored, flipped=flipped)
+        if self.player is not None and not (hover_resume and self.underMouse()):
+            self.player.show_frame(0)
+
+    def enterEvent(self, event):
+        # 停靠状态下鼠标移到桌宠身上：播放 GIF，桌宠探头
+        if self.state == WALL and self.player is not None:
+            self.player.play(0)
+        # 悬停停留 2 秒后等概率触发“贴贴”或“我喜欢你”
+        self._hover_stick_timer.start(HOVER_TRIGGER_MS)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_stick_timer.stop()
+        # 停靠状态下鼠标离开：定格在“露只手扒着墙”的一帧
+        if self.state == WALL and self.player is not None:
+            _key, _m, _f, freeze = WALL_EDGES[self._wall_edge]
+            self.player.show_frame(freeze)
+        super().leaveEvent(event)
+
+    def _can_hover_interact(self):
+        """悬停互动仅在待机/停靠状态、鼠标仍在身上且冷却结束后触发。"""
+        return (
+            self.isVisible()
+            and self.underMouse()
+            and self.state in (IDLE_DAY, IDLE_NIGHT, WALL)
+            and time.time() - self._last_hover_trigger >= HOVER_COOLDOWN_S
+        )
+
+    def _on_hover_stick(self):
+        if not self._can_hover_interact():
+            return
+        # 等概率二选一，让 p(贴贴) == p(我喜欢你)
+        self._last_hover_trigger = time.time()
+        self._play_action("menu_stick" if random.random() < 0.5 else "menu_like")
+
+    def wheelEvent(self, event):
+        """滚轮直接互动：上滚“喝点”，下滚“打call”。"""
+        if self.state == DRAG:
+            return
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self._play_action("menu_drink")
+        elif delta < 0:
+            self._play_action("menu_call")
+
+    # ------------------------------------------------------------- 浮层定位
+    def place_overlays(self):
+        """倒计时与气泡浮层跟随桌宠：优先放正上方，无空间则放正下方。"""
+        if not self.isVisible():
+            return
+        screen = QGuiApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        geo = self.frameGeometry()
+
+        def clamp_x(x, w):
+            return min(max(x, avail.left()), avail.right() - w + 1)
+
+        countdown_below = False
+        if self._countdown_widget.isVisible():
+            w = self._countdown_widget
+            x = clamp_x(geo.center().x() - w.width() // 2, w.width())
+            y = geo.top() - w.height() - 8
+            if y < avail.top():
+                y = geo.bottom() + 8
+                countdown_below = True
+            w.move(x, y)
+
+        if self._bubble.isVisible():
+            w = self._bubble
+            x = clamp_x(geo.center().x() - w.width() // 2, w.width())
+            y = geo.bottom() + 8
+            if countdown_below:
+                y = self._countdown_widget.y() + self._countdown_widget.height() + 6
+            if y + w.height() > avail.bottom() + 1:
+                y = geo.top() - w.height() - 8
+            w.move(x, y)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.place_overlays()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._countdown_end is not None:
+            self._countdown_widget.show()
+        self.place_overlays()
+
+    def hideEvent(self, event):
+        self._bubble.hide()
+        self._countdown_widget.hide()
+        super().hideEvent(event)
+
+    # ------------------------------------------------------------- 任务与提醒
+    def _pending_tasks(self):
+        return [
+            m for m in self.memories if m.get("is_task") and not m.get("done")
+        ]
+
+    def _maybe_remind_task(self):
+        """单击互动时：若存在未完成任务，弹出待办列表中的第一项。"""
+        tasks = self._pending_tasks()
+        if not tasks or not self.isVisible():
+            return
+        text = tasks[-1]["text"]  # 待办列表最新在前，首项即最新一条
+        template = random.choice(TASK_REMINDERS)
+        self._bubble.show_text(template.replace("{}", text), priority=True)
+
+    def _maybe_remind_ddl(self):
+        """待机时提醒临近/已过期的任务截止日期（至少间隔 DDL_REMIND_S）。"""
+        if not self.isVisible():
+            return
+        now = datetime.now()
+        if self._last_ddl_remind is not None and (
+            now - self._last_ddl_remind
+        ).total_seconds() < DDL_REMIND_S:
+            return
+        today = now.date()
+        urgent = []
+        for m in self._pending_tasks():
+            dt = parse_deadline(m.get("deadline"))
+            if dt is None:
+                continue
+            if dt.date() <= today:  # 今天截止或已过期
+                urgent.append((dt, m["text"]))
+        if not urgent:
+            return
+        urgent.sort()
+        dt, text = urgent[0]
+        overdue_days = (today - dt.date()).days
+        if overdue_days > 0:
+            msg = "「{}」已经过期 {} 天啦！".format(text, overdue_days)
+        elif dt <= now:
+            msg = "「{}」已经过期啦！".format(text)
+        else:
+            msg = "「{}」今天就是截止日啦！".format(text)
+        self._last_ddl_remind = now
+        self._bubble.show_text(msg, priority=True)
+
+    # ------------------------------------------------------------- 右键菜单
+    def contextMenuEvent(self, event):
+        menu = RoundMenu(parent=self)
+        # 第 1 组：纯互动
+        menu.addAction(Action(
+            FluentIcon.CAFE, "喝点",
+            triggered=lambda: self._play_action("menu_drink")))
+        menu.addAction(Action(
+            FluentIcon.PEOPLE, "贴贴",
+            triggered=lambda: self._play_action("menu_stick")))
+        menu.addAction(Action(
+            FluentIcon.HEART, "我喜欢你",
+            triggered=lambda: self._play_action("menu_like")))
+        menu.addAction(Action(
+            self._text_icon("\\要/", size=30, bold=False, font_size=16), "打call",
+            triggered=lambda: self._play_action("menu_call")))
+        menu.addSeparator()
+        # 第 2 组：实用功能
+        menu.addAction(Action(
+            FluentIcon.ADD, "创造记忆", triggered=self._create_memory))
+        menu.addAction(Action(
+            FluentIcon.SAVE, "雲储存", triggered=self._show_todo))
+        menu.addAction(Action(
+            FluentIcon.MUSIC, "雲磁带", triggered=self._show_cloud_tape))
+        menu.addAction(Action(
+            FluentIcon.RINGER, "设置提醒", triggered=self._set_reminder))
+        menu.addSeparator()
+        # 第 3 组：窗口控制
+        menu.addAction(Action(
+            FluentIcon.HIDE, "隐藏", triggered=self.hide))
+        click_through_action = Action(
+            self._click_through_icon(), "鼠标穿透", triggered=self._toggle_click_through
+        )
+        click_through_action.setCheckable(True)
+        click_through_action.setChecked(self.settings.get("click_through", False))
+        menu.addAction(click_through_action)
+        menu.exec(event.globalPos())
+        # 菜单已关闭：取消未选任何项时也要重置空闲计时
+        # （选了互动项则状态已是 ACTION，守卫会跳过）
+        self._reset_idle_timer()
+
+    def _text_icon(self, text, size, bold, font_size, color=Qt.black):
+        """把短字符串渲染成可当作菜单图标的 QIcon。"""
+        pix = QPixmap(size, size)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        font = painter.font()
+        font.setPixelSize(font_size if font_size is not None else max(8, size // 2))
+        font.setBold(bold)
+        painter.setFont(font)
+        painter.setPen(QPen(color))
+        painter.drawText(pix.rect(), Qt.AlignCenter, text)
+        painter.end()
+        return QIcon(pix)
+
+    def _click_through_icon(self):
+        """鼠标穿透菜单项图标：鼠标指针向下穿过窗口。"""
+        pix = QPixmap(16, 16)
+        pix.fill(Qt.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(Qt.black)
+        pen.setWidthF(1.5)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        # 鼠标指针（左侧）
+        painter.drawLine(3, 2, 3, 10)
+        painter.drawLine(3, 2, 7, 6)
+        painter.drawLine(5, 6, 7, 6)
+        painter.drawLine(5, 8, 7, 6)
+        # 向下箭头（右侧）表示“穿透”
+        painter.drawLine(10, 3, 10, 12)
+        painter.drawLine(8, 10, 10, 12)
+        painter.drawLine(12, 10, 10, 12)
+        painter.end()
+        return QIcon(pix)
+
+    def _toggle_click_through(self):
+        self.apply_click_through(not self.settings.get("click_through", False))
+
+    # ------------------------------------------------------------- 拖放
+    def dragEnterEvent(self, event):
+        mime = event.mimeData()
+        if mime.hasUrls() or mime.hasText():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        mime = event.mimeData()
+        urls = [u for u in mime.urls() if u.isLocalFile()] if mime.hasUrls() else []
+        if urls and not self.settings.get("file_feed", True):
+            # 设置中关闭了投喂功能：忽略文件拖入，不播放动画也不删除
+            return
+        if urls:
+            # 文件拖入投喂：播放“吃东西”动画并移入回收站
+            self._play_action("eat")
+            if send2trash is not None:
+                for url in urls:
+                    try:
+                        # toLocalFile() 返回正斜杠路径，send2trash 的
+                        # Windows 后端要求原生反斜杠，必须先归一化
+                        send2trash(os.path.normpath(url.toLocalFile()))
+                    except Exception:
+                        _log_error(traceback.format_exc())
+        elif mime.hasText():
+            # 纯文本拖入：默认存入记忆并播放 yes；仅当内容为空或
+            # 落盘失败时才播放 question（规格见 AGENTS.md 6.5）
+            text = mime.text().strip()
+            if text:
+                self._add_memory(text)
+                saved = self.memories_changed()
+                if not saved:
+                    # 落盘失败：回滚这条记忆，按“无法存入”处理
+                    self.memories.pop()
+                    self.memories_changed()
+                self._play_action("yes" if saved else "question")
+            else:
+                self._play_action("question")
+        event.acceptProposedAction()
+
+    # ------------------------------------------------------------- 记忆存储
+    def _load_memories(self):
+        """启动时从 %APPDATA%/PetMemory.json 恢复记忆；文件缺失或损坏按空记忆处理。
+
+        兼容旧版纯字符串格式（"[YYYY-MM-DD HH:MM] 内容"），加载时迁移为字典。
+        """
+        try:
+            with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            return
+        if not isinstance(data, list):
+            return
+        for item in data:
+            mem = self._sanitize_memory(item)
+            if mem is not None:
+                self.memories.append(mem)
+
+    @staticmethod
+    def _sanitize_memory(item):
+        """把一条持久化记录规范化为记忆字典；无法识别时返回 None。"""
+        if isinstance(item, str):
+            m = re.match(r"^\[(?P<ts>[^\]]+)\]\s*(?P<text>.*)$", item)
+            if m:
+                ts, text = m.group("ts"), m.group("text")
+            else:
+                ts, text = datetime.now().strftime("%Y-%m-%d %H:%M"), item
+            if not text.strip():
+                return None
+            return {
+                "text": text,
+                "ts": ts,
+                "color": random.choice(NOTE_COLORS),
+                "is_task": False,
+                "done": False,
+                "deadline": None,
+            }
+        if isinstance(item, dict) and str(item.get("text", "")).strip():
+            return {
+                "text": str(item.get("text", "")),
+                "ts": str(item.get("ts") or datetime.now().strftime("%Y-%m-%d %H:%M")),
+                "color": item.get("color")
+                if item.get("color") in NOTE_COLORS
+                else random.choice(NOTE_COLORS),
+                "is_task": bool(item.get("is_task")),
+                "done": bool(item.get("done")),
+                "deadline": item.get("deadline") or None,
+            }
+        return None
+
+    def _save_memories(self):
+        """记忆变动后落盘；写盘失败不影响程序运行，返回是否成功。"""
+        try:
+            with open(MEMORY_FILE, "w", encoding="utf-8") as f:
+                json.dump(list(self.memories), f, ensure_ascii=False)
+            return True
+        except Exception:
+            return False
+
+    def _add_memory(self, text):
+        """追加一条新记忆（纯记忆，非任务），返回记忆字典。"""
+        mem = {
+            "text": text.strip(),
+            "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "color": random.choice(NOTE_COLORS),
+            "is_task": False,
+            "done": False,
+            "deadline": None,
+        }
+        self.memories.append(mem)
+        return mem
+
+    def memories_changed(self):
+        """记忆任何变动后的统一入口：落盘 + 刷新待办窗口，返回落盘是否成功。"""
+        ok = self._save_memories()
+        if self._todo is not None:
+            self._todo.refresh()
+        return ok
+
+    def delete_memory(self, mem):
+        items = list(self.memories)
+        for i, m in enumerate(items):
+            if m is mem:
+                del items[i]
+                break
+        self.memories = deque(items, maxlen=333)
+        self.memories_changed()
+
+    def move_memory(self, mem, up):
+        """调整顺序：up=True 向列表上方（更新）移动一位，否则向下方移动一位。"""
+        items = list(self.memories)
+        idx = None
+        for i, m in enumerate(items):
+            if m is mem:
+                idx = i
+                break
+        if idx is None:
+            return
+        # 展示顺序为 deque 的逆序：上移 = 向队尾靠，下移 = 向队头靠
+        j = idx + 1 if up else idx - 1
+        if not (0 <= j < len(items)):
+            return
+        items[idx], items[j] = items[j], items[idx]
+        self.memories = deque(items, maxlen=333)
+        self.memories_changed()
+
+
+    # -------------------------------------------------------------
+    # 实用功能
+    # -------------------------------------------------------------
+    def _exec_fluent_dialog(self, dlg):
+        """以 DDL一览 样式显示 Fluent 对话框：保留默认遮罩与卡片样式，全屏居中。"""
+        # 桌宠窗口很小，直接以它为父会把遮罩对话框裁到不可读；
+        # 脱离父窗口后把对话框铺满整个屏幕工作区，让 MaskDialogBase 的
+        # 灰色遮罩与居中卡片自然呈现出和 DDL一览 一致的 Fluent 样式。
+        screen = QGuiApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+
+        dlg.setParent(None)
+        dlg.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.Tool)
+        dlg.widget.setMinimumWidth(420)
+        dlg.setGeometry(geo)
+        dlg.windowMask.resize(dlg.size())
+
+        if isinstance(dlg, MessageBox):
+            QTimer.singleShot(DIALOG_AUTOCLOSE_MS, dlg.reject)
+
+        return dlg.exec()
+
+    def _create_memory(self):
+        dlg = MemoryDialog(self)
+        if self._exec_fluent_dialog(dlg) == QDialog.Accepted and dlg.text():
+            self._add_memory(dlg.text())
+            self.memories_changed()
+            self._play_action("yes")
+        dlg.deleteLater()
+        self._reset_idle_timer()
+
+    def _show_todo(self):
+        """打开雲储存/待办清单窗口（便签条样式）。"""
+        if self._todo is None:
+            self._todo = TodoWindow(self)
+        self._todo.refresh()
+        self._todo.show()
+        self._todo.raise_()
+        self._todo.activateWindow()
+        self._reset_idle_timer()
+
+    def _show_cloud_tape(self):
+        """在屏幕底部居中打开雲磁带播放器。"""
+        if QMediaPlayer is None or QAudioOutput is None:
+            box = MessageBox(
+                "雲磁带",
+                "当前运行环境缺少媒体播放组件，雲磁带功能不可用。",
+                self,
+            )
+            box.hideCancelButton()
+            self._exec_fluent_dialog(box)
+            box.deleteLater()
+            self._reset_idle_timer()
+            return
+        if self._cloud_tape is None:
+            self._cloud_tape = CloudTapePlayer(self)
+        screen = QGuiApplication.screenAt(self.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        geo = screen.availableGeometry()
+        self._cloud_tape.move(
+            geo.center().x() - self._cloud_tape.width() // 2,
+            geo.bottom() - self._cloud_tape.height() - 40,
+        )
+        self._cloud_tape.show()
+        self._cloud_tape.raise_()
+        self._cloud_tape.activateWindow()
+        self._reset_idle_timer()
+
+    def _set_reminder(self):
+        dlg = ReminderDialog(self)
+        if self._exec_fluent_dialog(dlg) == QDialog.Accepted:
+            # 旧倒计时直接取消，重新开始；前台浮层立即显示
+            self._countdown_end = dlg.end_time()
+            self._countdown_timer.start(COUNTDOWN_TICK_MS)
+            self._countdown_tick()
+            self._play_action("tongue")
+        dlg.deleteLater()
+        self._reset_idle_timer()
+
+    def _countdown_tick(self):
+        if self._countdown_end is None:
+            self._countdown_timer.stop()
+            self._countdown_widget.hide()
+            return
+        remain = (self._countdown_end - datetime.now()).total_seconds()
+        if remain <= 0:
+            self._countdown_end = None
+            self._countdown_timer.stop()
+            self._countdown_widget.hide()
+            if self.tray is not None:
+                self.tray.showMessage(APP_NAME, "时间到！", QIcon(), 5000)
+            if self.state in (ACTION, RARE, DRAG):
+                self._pending_shout = True  # 等当前动画结束/松手后立即播放
+            else:
+                self._play_action("shout")
+            return
+        secs = int(remain) + 1
+        self._countdown_widget.set_text(
+            "倒计时 {:02d}:{:02d}".format(*divmod(secs, 60))
+        )
+        if self.isVisible() and not self._countdown_widget.isVisible():
+            self._countdown_widget.show()
+        self.place_overlays()
+
+    def _clear_memory(self, parent=None):
+        """清空全部记忆。parent 为 None 时以桌宠为父全屏遮罩；parent 为窗口时以该窗口为父。"""
+        dlg_parent = parent if parent is not None else self
+        if not self.memories:
+            box = MessageBox("清空记忆", "现在还没有任何记忆。", dlg_parent)
+            box.hideCancelButton()
+            QTimer.singleShot(DIALOG_AUTOCLOSE_MS, box.reject)
+            box.exec()
+            box.deleteLater()
+            self._reset_idle_timer()
+            return
+        box = MessageBox(
+            "清空记忆",
+            "确定要清空全部 {} 条记忆吗？".format(len(self.memories)),
+            dlg_parent,
+        )
+        box.yesButton.setText("清空")
+        box.cancelButton.setText("取消")
+        QTimer.singleShot(DIALOG_AUTOCLOSE_MS, box.reject)
+        if box.exec() == QDialog.Accepted:
+            self.memories.clear()
+            self.memories_changed()
+        box.deleteLater()
+        self._reset_idle_timer()
+
+    # ------------------------------------------------------------- 设置
+    def apply_always_on_top(self, on):
+        """切换桌宠与浮层的置顶标志并落盘。"""
+        on = bool(on)
+        self.settings["always_on_top"] = on
+        save_settings(self.settings)
+        for w in (self, self._bubble, self._countdown_widget):
+            flags = w.windowFlags()
+            if on:
+                flags |= Qt.WindowStaysOnTopHint
+            else:
+                flags &= ~Qt.WindowStaysOnTopHint
+            visible = w.isVisible()
+            w.setWindowFlags(flags)
+            if visible:
+                w.show()
+        # 同步设置面板开关
+        if self._settings_window is not None:
+            sw = self._settings_window.general_page.top_switch
+            sw.blockSignals(True)
+            sw.setChecked(on)
+            sw.blockSignals(False)
+
+    def apply_auto_start(self, on):
+        """切换开机启动：写注册表成功才落盘，失败则回滚开关。"""
+        on = bool(on)
+        if not set_auto_start(on):
+            win = self._settings_window
+            if win is not None:
+                switch = win.general_page.start_switch
+                switch.blockSignals(True)
+                switch.setChecked(not on)
+                switch.blockSignals(False)
+            return
+        self.settings["auto_start"] = on
+        save_settings(self.settings)
+
+    def apply_file_feed(self, on):
+        """切换拖动文件投喂（删除至回收站）功能并落盘。"""
+        on = bool(on)
+        self.settings["file_feed"] = on
+        save_settings(self.settings)
+        # 同步设置面板开关
+        if self._settings_window is not None:
+            sw = self._settings_window.general_page.feed_switch
+            sw.blockSignals(True)
+            sw.setChecked(on)
+            sw.blockSignals(False)
+
+    def apply_click_through(self, on):
+        """切换鼠标穿透：开启后窗口不接收鼠标/拖动事件，可点击下层窗口。"""
+        on = bool(on)
+        self.settings["click_through"] = on
+        save_settings(self.settings)
+        flags = self.windowFlags()
+        if on:
+            flags |= Qt.WindowTransparentForInput
+        else:
+            flags &= ~Qt.WindowTransparentForInput
+        visible = self.isVisible()
+        self.setWindowFlags(flags)
+        if visible:
+            self.show()
+        # 同步设置面板中的开关状态
+        if self._settings_window is not None:
+            sw = self._settings_window.general_page.click_switch
+            sw.blockSignals(True)
+            sw.setChecked(on)
+            sw.blockSignals(False)
+
+    def show_settings(self):
+        """打开设置面板（通用 / 关于）。"""
+        if self._settings_window is None:
+            self._settings_window = SettingsWindow(self)
+        self._settings_window.show()
+        self._settings_window.raise_()
+        self._settings_window.activateWindow()
+        self._reset_idle_timer()
+
+    # ------------------------------------------------------------- 其他
+    def closeEvent(self, event):
+        # 关闭按钮改为隐藏，退出请走托盘菜单
+        event.ignore()
+        self.hide()
+
+
+# ---------------------------------------------------------------------------
+# B站动态 / 直播提醒
+# ---------------------------------------------------------------------------
+class BilibiliAPIClient:
+    """B站动态/直播查询客户端，按指定路线执行，不再互为兜底。
+
+    route="edge"：使用 Edge 无头浏览器渲染空间动态页并提取最新动态。
+    route="requests"：使用 requests/WBI 接口获取具体动态 ID。
+    """
+
+    _USER_AGENT = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
+    _MIXIN_KEY_ENC_TAB = [
+        46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+        27, 43, 5, 49, 33, 9, 56, 21, 48, 29, 57, 34, 17, 40, 25, 6,
+        41, 16, 36, 28, 50, 13, 61, 12, 4, 1, 60, 38, 41, 21, 6, 10,
+        3, 5, 62, 61, 34, 45, 12, 53, 12, 4, 3, 6, 8, 15, 42, 47,
+    ]
+
+    def __init__(self, route="edge"):
+        self.route = route
+        self._session = None
+        self._img_key = None
+        self._sub_key = None
+        if route == "requests":
+            self.ready = (requests is not None)
+            if self.ready:
+                _log_info("B站API客户端：使用 requests/WBI 方案")
+                self._init_session()
+            else:
+                _log_error("B站API客户端：requests 依赖不可用，requests/WBI 方案无法启动")
+        else:
+            self.ready = (webdriver is not None and EdgeChromiumDriverManager is not None)
+            if self.ready:
+                _log_info("B站API客户端：使用 Edge 无头浏览器方案")
+            else:
+                _log_error("B站API客户端：Edge/Selenium 依赖不可用，无头浏览器方案无法启动")
+
+    def _init_session(self):
+        self._session = requests.Session()
+        self._session.headers.update({
+            "User-Agent": self._USER_AGENT,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Origin": "https://space.bilibili.com",
+        })
+        try:
+            self._session.get("https://www.bilibili.com", timeout=10)
+            spi_resp = self._session.get(
+                "https://api.bilibili.com/x/frontend/finger/spi",
+                headers={"Referer": "https://www.bilibili.com"},
+                timeout=10,
+            )
+            spi_data = spi_resp.json().get("data", {})
+            if spi_data.get("b_3"):
+                self._session.cookies.set("buvid3", spi_data["b_3"])
+            if spi_data.get("b_4"):
+                self._session.cookies.set("buvid4", spi_data["b_4"])
+            self._refresh_wbi_keys()
+            _log_info("B站API客户端：requests/WBI 方案初始化完成")
+        except Exception:
+            _log_error(traceback.format_exc())
+            _log_error("B站API客户端：requests/WBI 方案初始化失败")
+
+    def _refresh_wbi_keys(self):
+        resp = self._session.get(
+            "https://api.bilibili.com/x/web-interface/nav",
+            headers={"Referer": "https://www.bilibili.com"},
+            timeout=10,
+        )
+        data = resp.json()["data"]
+        img_url = data["wbi_img"]["img_url"]
+        sub_url = data["wbi_img"]["sub_url"]
+        self._img_key = re.search(r"/([^/]+)\.png", img_url).group(1)
+        self._sub_key = re.search(r"/([^/]+)\.png", sub_url).group(1)
+
+    def _mixin_key(self, raw):
+        salt = ""
+        for i in range(32):
+            salt += raw[i % self._MIXIN_KEY_ENC_TAB[i]]
+        return salt[:32]
+
+    def _sign_wbi(self, params):
+        params["wts"] = int(time.time())
+        sorted_params = dict(sorted(params.items()))
+        query = urllib.parse.urlencode(sorted_params)
+        salt = self._mixin_key(self._img_key + self._sub_key)
+        params["w_rid"] = hashlib.md5((query + salt).encode()).hexdigest()
+        return params
+
+    def _fetch_dynamic_items_from_browser(self):
+        """使用 Edge 无头浏览器渲染空间动态页，从 DOM 中提取最近动态条目列表。
+
+        每个条目为字典 {text, time, link, live}：
+        - text：动态文字内容（拼接多个可能存在的文本节点）
+        - time：相对时间文本
+        - link：详情页链接（opus / video 等），文字动态可能为空
+        - live：是否为直播卡片
+        """
+        if webdriver is None or EdgeOptions is None or EdgeService is None or EdgeChromiumDriverManager is None:
+            return None
+        driver = None
+        try:
+            options = EdgeOptions()
+            options.add_argument("--headless=new")
+            options.add_argument("--disable-gpu")
+            options.add_argument("--window-size=1280,720")
+            options.add_argument("--no-sandbox")
+            options.add_argument("--disable-dev-shm-usage")
+            options.add_argument("--disable-blink-features=AutomationControlled")
+            options.add_argument("--user-agent=" + self._USER_AGENT)
+            service = EdgeService(EdgeChromiumDriverManager().install())
+            driver = webdriver.Edge(service=service, options=options)
+            driver.get(BILIBILI_DYNAMIC_URL)
+            time.sleep(4)
+            items = driver.execute_script(
+                """
+                var items = document.querySelectorAll('.bili-dyn-list__item');
+                var out = [];
+                for (var i = 0; i < items.length; i++) {
+                    var el = items[i];
+                    var nodes = el.querySelectorAll(
+                        '.dyn-card-opus__summary, .bili-dyn-content__orig__desc, '
+                        + '.bili-dyn-content__forw__desc, .bili-rich-text__content'
+                    );
+                    var text = '';
+                    for (var j = 0; j < nodes.length; j++) {
+                        var t = nodes[j].textContent.trim();
+                        if (t) text += ' ' + t;
+                    }
+                    text = text.trim();
+                    var timeNode = el.querySelector('.bili-dyn-time');
+                    var time = timeNode ? timeNode.textContent.trim() : '';
+                    var linkNode = el.querySelector('.bili-dyn-time a')
+                        || el.querySelector('a[href*="/opus/"]')
+                        || el.querySelector('a[href*="/video/"]');
+                    var link = linkNode ? linkNode.href : '';
+                    var liveSelectors = '.live-card, .bili-live-card, .bili-dyn-live, '
+                        + '.bili-dyn-card-live, [data-module="live"]';
+                    var live = !!el.querySelector(liveSelectors)
+                        || (link && link.indexOf('live.bilibili.com') !== -1)
+                        || text.indexOf('直播中') !== -1;
+                    out.push({text: text, time: time, link: link, live: live});
+                }
+                return out;
+                """
+            )
+            _log_info("无头浏览器 DOM 提取到 {} 条动态".format(len(items) if items else 0))
+            return items
+        except Exception:
+            _log_error(traceback.format_exc())
+            _log_error("无头浏览器 DOM 提取动态失败")
+            return None
+        finally:
+            if driver is not None:
+                try:
+                    driver.quit()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _is_pinned(item):
+        tag = (item.get("modules") or {}).get("module_tag")
+        if tag and tag.get("text") == "置顶":
+            return True
+        return False
+
+    @staticmethod
+    def _is_live_card(item):
+        """判断该条目是否为直播卡片，不应被视为新动态。"""
+        dtype = item.get("type") or ""
+        if isinstance(dtype, str) and dtype.startswith("DYNAMIC_TYPE_LIVE"):
+            return True
+        live = (item.get("modules") or {}).get("module_dynamic", {}).get("live", {})
+        if live and live.get("live_state") == 1:
+            return True
+        return False
+
+    @staticmethod
+    def _extract_dynamic_text(item):
+        md = item.get("modules", {}).get("module_dynamic", {}) or {}
+        text = (md.get("desc") or {}).get("text", "")
+        if text:
+            return text.strip()
+        major = md.get("major") or {}
+        archive = major.get("archive")
+        if archive:
+            title = archive.get("title", "")
+            if title:
+                return title.strip()
+        opus = major.get("opus")
+        if opus:
+            summary = (opus.get("summary") or {}).get("text", "")
+            if summary:
+                return summary.strip()
+            title = opus.get("title", "")
+            if title:
+                return title.strip()
+        return ""
+
+    def _pick_latest_real_dynamic(self, items):
+        """跳过置顶与直播卡片，返回最新真实动态条目。"""
+        skipped_pinned = 0
+        skipped_live = 0
+        for it in items:
+            if self._is_pinned(it):
+                skipped_pinned += 1
+                continue
+            if self._is_live_card(it):
+                skipped_live += 1
+                continue
+            return it, skipped_pinned, skipped_live
+        return None, skipped_pinned, skipped_live
+
+    def _extract_live_on_from_items(self, items):
+        """从动态列表里的 live_play_info 推断直播状态。"""
+        for it in items or []:
+            live = it.get("live_play_info")
+            if live and live.get("live_status") == 1:
+                return True
+        return False
+
+    def _do_fetch(self):
+        """发起一次带 WBI 签名的动态接口请求，返回原始 JSON。"""
+        params = {
+            "host_mid": BILIBILI_MID,
+            "offset": "",
+            "timezone_offset": "-480",
+            "platform": "web",
+            "web_location": "333.1387",
+            "features": (
+                "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,"
+                "forwardListHidden,decorationCard,commentsNewVersion,"
+                "onlyfansAssetsV2,ugcDelete,onlyfansQaCard"
+            ),
+            # 注入哑值 dm_img 风控参数，尝试降低 -352/412 概率
+            "dm_img_list": "[]",
+            "dm_img_str": "",
+            "dm_cover_img_str": "",
+            "dm_img_inter": "",
+        }
+        self._sign_wbi(params)
+        resp = self._session.get(
+            "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space",
+            params=params,
+            headers={"Referer": BILIBILI_DYNAMIC_URL},
+            timeout=15,
+        )
+        return resp.json()
+
+    def fetch_latest_dynamic(self):
+        """获取 kaname 最新一条B站动态，并检测是否正在直播。
+
+        返回值：(dynamic_id, text, link, is_live) 或 None（失败时）。
+        严格按初始化时指定的路线执行，不再互为兜底。
+        """
+        if self.route == "requests":
+            return self._fetch_latest_dynamic_requests()
+        return self._fetch_latest_dynamic_browser()
+
+    def _fetch_latest_dynamic_browser(self):
+        """Edge 无头浏览器方案：从渲染后的 DOM 提取最新动态。
+
+        B 站新版空间页已移除 __INITIAL_STATE__，改为服务端渲染卡片列表。
+        这里用 JS 读取 DOM，拿到文字、时间、链接，并以内容哈希作为 dynamic_id
+        用于判断是否有新动态。置顶动态通过内容包含“互动守则”识别并跳过。
+        """
+        items = self._fetch_dynamic_items_from_browser()
+        if not items:
+            return None
+        try:
+            live_on = any(item.get("live") for item in items)
+            skipped_pinned = 0
+            skipped_live = 0
+            latest = None
+            for item in items:
+                text = (item.get("text") or "").strip()
+                if "互动守则" in text:
+                    skipped_pinned += 1
+                    continue
+                if item.get("live"):
+                    skipped_live += 1
+                    continue
+                latest = item
+                break
+            if latest is None:
+                _log_info(
+                    "动态列表中全是置顶/直播卡片，未找到最新发布动态"
+                    "（live_on={}）".format(live_on)
+                )
+                # 如果检测到直播，返回 None 作为 dynamic_id，避免把直播卡片误判为新动态；
+                # 直播状态仍由 live_on 传递回监控线程处理
+                if live_on:
+                    return None, "", BILIBILI_LIVE_URL, True
+                return None
+            text = latest.get("text", "").strip()
+            text = " ".join(text.split())
+            link = latest.get("link") or BILIBILI_DYNAMIC_URL
+            did = hashlib.md5((text + link).encode("utf-8")).hexdigest()[:16]
+            _log_info(
+                "无头浏览器动态检查成功: dynamic_id={}, 跳过置顶{}, 跳过直播卡片{}, text={}".format(
+                    did, skipped_pinned, skipped_live, text[:40]
+                )
+            )
+            return did, text, link, live_on
+        except Exception:
+            _log_error(traceback.format_exc())
+            return None
+
+    def _fetch_latest_dynamic_requests(self):
+        """requests/WBI 方案：获取具体动态 ID。"""
+        if not self._session:
+            return None
+        try:
+            data = self._do_fetch()
+            code = data.get("code")
+            if code == -352:
+                _log_error("B站动态接口触发风控(-352)，尝试刷新 WBI 后重试")
+                self._refresh_wbi_keys()
+                data = self._do_fetch()
+                code = data.get("code")
+            if code != 0:
+                _log_error(
+                    "B站动态接口返回非0状态码: code={}, message={}".format(
+                        code, data.get("message")
+                    )
+                )
+                return None
+            items = data.get("data", {}).get("items", [])
+            if not items:
+                return None
+            live_on = self._extract_live_on_from_items(items)
+            item, skipped_pinned, skipped_live = self._pick_latest_real_dynamic(items)
+            if item is None:
+                _log_info(
+                    "动态列表中全是置顶/直播卡片，未找到最新发布动态"
+                    "（live_on={}）".format(live_on)
+                )
+                if live_on:
+                    return None, "", BILIBILI_LIVE_URL, True
+                return None
+            did = item.get("id_str")
+            if not did:
+                return None
+            text = self._extract_dynamic_text(item)
+            link = "https://t.bilibili.com/{}".format(did)
+            _log_info(
+                "requests 动态检查成功: dynamic_id={}, 跳过置顶{}, 跳过直播卡片{}, text={}".format(
+                    did, skipped_pinned, skipped_live, text[:40]
+                )
+            )
+            return did, text, link, live_on
+        except Exception:
+            _log_error(traceback.format_exc())
+            return None
+
+
+class AlertDialog(QDialog):
+    """新动态 / 开播提醒对话框：Fluent 风格，不自动关闭，去看看按钮底部居中。"""
+
+    def __init__(self, title, body, link, parent=None):
+        super().__init__(parent)
+        self.link = link
+        self.setWindowTitle(title)
+        self.setWindowFlags(Qt.Dialog | Qt.WindowCloseButtonHint)
+        self.setMinimumWidth(420)
+        self.setMaximumWidth(540)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.setSpacing(14)
+        self.title_label = SubtitleLabel(title, self)
+        layout.addWidget(self.title_label)
+        self.body_label = BodyLabel(body, self)
+        self.body_label.setTextFormat(Qt.PlainText)
+        self.body_label.setWordWrap(True)
+        layout.addWidget(self.body_label)
+        btn = PushButton("去看看", self)
+        btn.setMinimumWidth(120)
+        btn.clicked.connect(self._open_link)
+        layout.addSpacing(8)
+        layout.addWidget(btn, alignment=Qt.AlignCenter)
+        layout.addStretch(1)
+        self.setStyleSheet("QDialog { background-color: #FAFAFA; }")
+        _apply_material(self)
+
+    def _open_link(self):
+        QDesktopServices.openUrl(QUrl(self.link))
+        self.accept()
+
+
+class BilibiliMonitor(QObject):
+    """后台线程：按中国大陆时间高峰/非高峰间隔轮询动态，同时检测直播状态。"""
+
+    new_dynamic = Signal(str, str)  # text, link
+    live_started = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pet = parent
+        self._stop = threading.Event()
+        self._flag_livestream = False
+        self._last_dynamic_id = self._load_last_dynamic()
+        self._poll_counter = 0
+        self._client = None
+        self._check_lock = threading.Lock()
+
+    def _ensure_client(self):
+        if self._client is None:
+            route = self.pet.settings.get("bilibili_route", "edge")
+            self._client = BilibiliAPIClient(route=route)
+
+    def reset_client(self):
+        """设置路线切换后调用，强制下次检查时按新路线重建客户端。"""
+        with self._check_lock:
+            self._client = None
+
+    def _load_last_dynamic(self):
+        try:
+            with open(DYNAMIC_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data.get("last_id")
+        except Exception:
+            return None
+
+    def _save_last_dynamic(self, did):
+        try:
+            with open(DYNAMIC_FILE, "w", encoding="utf-8") as f:
+                json.dump({"last_id": did}, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def _poll_interval(self):
+        """高峰 16-17 点、19:30-21:30 每 2 分钟轮询，其余使用设置中的非高峰间隔。"""
+        china_now = datetime.now(timezone(timedelta(hours=8)))
+        hour = china_now.hour + china_now.minute / 60.0
+        if (16 <= hour < 17) or (19.5 <= hour < 21.5):
+            return 120
+        interval_min = 10
+        if self.pet is not None:
+            interval_min = self.pet.settings.get("bilibili_poll_interval_min", 10)
+        return max(1, interval_min) * 60
+
+    def check_dynamic(self):
+        """查询最新动态，若有变化则发射新动态信号；同时检测直播状态。"""
+        with self._check_lock:
+            _log_info("开始检查B站动态/直播状态")
+            self._ensure_client()
+            result = self._client.fetch_latest_dynamic() if self._client else None
+            if result is None:
+                _log_info("B站动态检查未获取到结果")
+                return
+            did, text, link, live_on = result
+            if did is not None:
+                if self._last_dynamic_id is None:
+                    self._last_dynamic_id = did
+                    self._save_last_dynamic(did)
+                    _log_info("首次运行，记录当前最新动态ID: {}".format(did))
+                elif did != self._last_dynamic_id:
+                    self._last_dynamic_id = did
+                    self._save_last_dynamic(did)
+                    _log_info("检测到新动态，发射提醒信号: {}".format(did))
+                    self.new_dynamic.emit(text, link)
+            if live_on:
+                if not self._flag_livestream:
+                    self._flag_livestream = True
+                    _log_info("检测到要开播，发射开播提醒信号")
+                    self.live_started.emit()
+            else:
+                self._flag_livestream = False
+
+    def run(self):
+        """后台循环：启动时立即检查一次，之后按轮询间隔检查。"""
+        if self.pet is not None and not self.pet.settings.get("bilibili_reminder", True):
+            _log_info("B站新动态/开播提醒已关闭，后台轮询不启动")
+            return
+        self._poll_counter = 0
+        self.check_dynamic()
+        while not self._stop.is_set():
+            interval = self._poll_interval()
+            if self._poll_counter >= interval:
+                self.check_dynamic()
+                self._poll_counter = 0
+            time.sleep(1)
+            self._poll_counter += 1
+
+    def stop(self):
+        self._stop.set()
+
+    def manual_check_dynamic(self):
+        """鼠标中键等手动触发：在后台线程立即检查一次动态。"""
+        threading.Thread(target=self.check_dynamic, daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# 雲磁带：歌切播放器
+# ---------------------------------------------------------------------------
+CLOUD_TAPE_DIR = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"), "KanamePet", "CloudTape"
+)
+
+
+class BiliAudioFetcher(QObject):
+    """从 B 站收藏夹随机抽取视频，并缓存其音频与封面到本地。"""
+
+    error = Signal(str)
+    ready = Signal(str, str, str, str)  # 本地音频路径, 视频标题, UP主名字, 本地封面路径
+
+    def __init__(self, cache_dir, cache_limit, parent=None):
+        super().__init__(parent)
+        self.cache_dir = cache_dir
+        self.cache_limit = cache_limit
+        self.fav_url = ""
+        self._exclude_bvid = None
+        self._up_name_cache = {}
+        os.makedirs(self.cache_dir, exist_ok=True)
+        # 复用连接并统一请求头，降低被 B 站/CDN 直接断连的概率
+        self._session = requests.Session() if requests else None
+        if self._session is not None:
+            self._session.headers.update({
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "Accept": "*/*",
+                "Accept-Language": "zh-CN,zh;q=0.9",
+                "Accept-Encoding": "gzip, deflate, br",
+            })
+
+    def set_fav_url(self, url):
+        self.fav_url = url.strip()
+
+    def set_cache_limit(self, limit):
+        self.cache_limit = max(1, int(limit))
+
+    def _request_with_retry(self, method, url, **kwargs):
+        """带重试的 HTTP 请求：遇到连接被重置/超时等瞬断时自动重试。"""
+        if self._session is None:
+            raise RuntimeError("requests 不可用")
+        retries = kwargs.pop("_retries", 3)
+        last_exc = None
+        for attempt in range(retries):
+            try:
+                return self._session.request(method, url, **kwargs)
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                last_exc = e
+                # 指数退避：0.5s、1s、2s
+                time.sleep(0.5 * (2 ** attempt))
+        raise last_exc
+
+    @staticmethod
+    def _friendly_error(exc):
+        """把底层网络异常翻译成用户看得懂的中文提示。"""
+        msg = str(exc)
+        low = msg.lower()
+        if "remote end closed connection" in low or "connection aborted" in low:
+            return "B 站连接被中断了，要帮你换一首试试～"
+        if "timeout" in low:
+            return "B 站响应有点慢，请稍稍等一下哦～"
+        if "no such host" in low or "getaddrinfo" in low:
+            return "诶，网络好像断了？人，检查下网络吧～"
+        return "这首歌暂时播放不了；；大丈夫，换别的听听吧！"
+
+    def fetch_and_play(self, exclude_bvid=None):
+        """在后台线程启动随机抽取与下载流程。"""
+        self._exclude_bvid = exclude_bvid
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self):
+        """抽取并下载音频；遇到网络瞬断时自动换一首重试，避免把原始异常抛给用户。"""
+        max_attempts = 3
+        last_error = None
+        for attempt in range(max_attempts):
+            try:
+                bvid, title, up_name, cover_url = self._pick_random_video()
+                if not bvid:
+                    self.error.emit("无法从收藏夹获取视频，请检查收藏夹链接。")
+                    return
+                local_path = os.path.join(self.cache_dir, bvid + ".m4a")
+                cover_path = os.path.join(self.cache_dir, bvid + ".jpg")
+                if os.path.exists(local_path):
+                    self._ensure_cover(cover_url, cover_path)
+                    self.ready.emit(local_path, title or bvid, up_name,
+                                    cover_path if os.path.exists(cover_path) else "")
+                    self._trim_cache()
+                    return
+                audio_url = self._get_audio_url(bvid)
+                if not audio_url:
+                    # 单个视频拿不到音频地址，尝试换一首（特别是风控只针对某些视频时）
+                    last_error = RuntimeError("无法获取该视频的音频地址。")
+                    continue
+                self._download(audio_url, local_path)
+                self._ensure_cover(cover_url, cover_path)
+                self._trim_cache()
+                self.ready.emit(local_path, title or bvid, up_name,
+                                cover_path if os.path.exists(cover_path) else "")
+                return
+            except requests.exceptions.RequestException as e:
+                # 网络瞬断：记录日志，进入下一次换一首重试
+                _log_error(traceback.format_exc())
+                last_error = e
+                continue
+            except Exception as e:
+                # 其他未知异常：记录日志后直接给出友好提示
+                _log_error(traceback.format_exc())
+                self.error.emit(self._friendly_error(e))
+                return
+        # 所有尝试都失败后才显示最终友好提示
+        if last_error is not None:
+            self.error.emit(self._friendly_error(last_error))
+        else:
+            self.error.emit("连续几首都拿不到音频，先休息一下吧～")
+
+    def _pick_random_video(self):
+        """返回 (bvid, title, up_name, cover_url)；标题为空时回退到 bvid。
+
+        同时支持标准收藏夹 URL 与投稿合集/系列 URL（如 .../lists/{id}?type=season）。
+        当源中不止一个视频时，会尽量避免随机到当前正在播放的同一首歌。
+        """
+        if not self.fav_url or requests is None:
+            return None, None, None, None
+
+        try:
+            # 投稿合集 / 新版列表: /lists/{id}?type=season 等
+            season_match = re.search(r"/lists/(\d+)", self.fav_url)
+            fid_match = re.search(r"[?&]fid=(\d+)", self.fav_url)
+            if season_match:
+                season_id = season_match.group(1)
+                mid_match = re.search(r"space\.bilibili\.com/(\d+)", self.fav_url)
+                mid = mid_match.group(1) if mid_match else ""
+                picker = lambda: self._pick_from_season(mid, season_id)
+            elif fid_match:
+                media_id = fid_match.group(1)
+                picker = lambda: self._pick_from_fav(media_id)
+            else:
+                return None, None, None, None
+        except Exception:
+            return None, None, None, None
+
+        # 多次尝试，避免换歌时随机到同一首（源内只有一个视频时无法避免）
+        last = None
+        for _ in range(3):
+            bvid, title, up_name, cover_url, total = picker()
+            last = (bvid, title, up_name, cover_url)
+            if not bvid:
+                return last
+            if self._exclude_bvid and total > 1 and bvid == self._exclude_bvid:
+                continue
+            return last
+        return last
+
+    def _pick_from_fav(self, media_id):
+        """从标准收藏夹随机抽取，返回 (bvid, title, up_name, cover_url, total)。"""
+        list_url = "https://api.bilibili.com/x/v3/fav/resource/list"
+        headers = {"Referer": "https://www.bilibili.com/"}
+        page_size = 20
+        resp = self._request_with_retry(
+            "GET",
+            list_url,
+            params={"media_id": media_id, "pn": 1, "ps": page_size, "platform": "web"},
+            headers=headers,
+            timeout=15,
+        )
+        data = resp.json().get("data", {}) or {}
+        total = data.get("info", {}).get("media_count", 0)
+        medias = data.get("medias", []) or []
+        if not total or not medias:
+            return None, None, None, None, 0
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        target_page = random.randint(1, total_pages)
+        if target_page != 1:
+            resp = self._request_with_retry(
+                "GET",
+                list_url,
+                params={
+                    "media_id": media_id,
+                    "pn": target_page,
+                    "ps": page_size,
+                    "platform": "web",
+                },
+                headers=headers,
+                timeout=15,
+            )
+            medias = (resp.json().get("data", {}) or {}).get("medias", []) or []
+        if not medias:
+            return None, None, None, None, total
+        picked = random.choice(medias)
+        up_name = picked.get("upper", {}).get("name", "")
+        return (picked.get("bvid"), picked.get("title", ""), up_name,
+                picked.get("cover", ""), total)
+
+    def _pick_from_season(self, mid, season_id):
+        """从投稿合集（season）随机抽取，返回 (bvid, title, up_name, cover_url, total)。"""
+        url = "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list"
+        headers = {"Referer": "https://space.bilibili.com/"}
+        page_size = 30
+        resp = self._request_with_retry(
+            "GET",
+            url,
+            params={"mid": mid, "season_id": season_id, "page_num": 1, "page_size": page_size},
+            headers=headers,
+            timeout=15,
+        )
+        data = resp.json().get("data", {}) or {}
+        meta = data.get("meta", {}) or {}
+        total = meta.get("total", 0) or data.get("page", {}).get("total", 0)
+        archives = data.get("archives", []) or []
+        if not total or not archives:
+            return None, None, None, None, 0
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        target_page = random.randint(1, total_pages)
+        if target_page != 1:
+            resp = self._request_with_retry(
+                "GET",
+                url,
+                params={
+                    "mid": mid,
+                    "season_id": season_id,
+                    "page_num": target_page,
+                    "page_size": page_size,
+                },
+                headers=headers,
+                timeout=15,
+            )
+            data = resp.json().get("data", {}) or {}
+            archives = data.get("archives", []) or []
+        if not archives:
+            return None, None, None, None, total
+        picked = random.choice(archives)
+        up_name = self._fetch_up_name(mid)
+        return (picked.get("bvid"), picked.get("title", ""), up_name,
+                picked.get("pic", ""), total)
+
+    def _fetch_up_name(self, mid):
+        """根据 mid 获取 UP 主昵称，结果做简单缓存。"""
+        if not mid or mid in self._up_name_cache:
+            return self._up_name_cache.get(mid, "")
+        if requests is None:
+            return ""
+        try:
+            url = "https://api.bilibili.com/x/web-interface/card"
+            headers = {"Referer": "https://space.bilibili.com/"}
+            resp = self._request_with_retry(
+                "GET", url, params={"mid": mid}, headers=headers, timeout=10
+            )
+            data = resp.json()
+            if data.get("code") == 0:
+                name = data.get("data", {}).get("card", {}).get("name", "")
+                self._up_name_cache[mid] = name
+                return name
+        except Exception:
+            _log_error(traceback.format_exc())
+        return ""
+
+    def _get_audio_url(self, bvid):
+        if requests is None:
+            return None
+        view_url = "https://api.bilibili.com/x/web-interface/view"
+        resp = self._request_with_retry(
+            "GET", view_url, params={"bvid": bvid}, timeout=15
+        )
+        data = resp.json()
+        if data.get("code") != 0 or not data.get("data"):
+            return None
+        cid = data["data"].get("cid")
+        if not cid:
+            return None
+        play_url = "https://api.bilibili.com/x/player/playurl"
+        params = {
+            "bvid": bvid,
+            "cid": cid,
+            "qn": 80,
+            "fnval": 80,
+            "fnver": 0,
+            "fourk": 1,
+        }
+        resp = self._request_with_retry(
+            "GET", play_url, params=params, timeout=15
+        )
+        data = resp.json()
+        if data.get("code") != 0 or not data.get("data"):
+            return None
+        audios = data["data"].get("dash", {}).get("audio", [])
+        if not audios:
+            return None
+        return audios[0].get("base_url") or audios[0].get("baseUrl")
+
+    def _ensure_cover(self, cover_url, cover_path):
+        """若收藏夹接口返回了封面且本地尚未缓存，则下载封面。"""
+        if not cover_url or os.path.exists(cover_path):
+            return
+        try:
+            self._download_cover(cover_url, cover_path)
+        except Exception:
+            _log_error(traceback.format_exc())
+
+    def _download(self, url, path):
+        if requests is None:
+            return
+        headers = {"Referer": "https://www.bilibili.com/"}
+        resp = self._request_with_retry(
+            "GET", url, headers=headers, timeout=60, stream=True
+        )
+        with open(path, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=8192):
+                if chunk:
+                    f.write(chunk)
+
+    def _download_cover(self, url, path):
+        """下载投稿封面图。"""
+        if requests is None:
+            return
+        headers = {"Referer": "https://www.bilibili.com/"}
+        resp = self._request_with_retry(
+            "GET", url, headers=headers, timeout=15
+        )
+        with open(path, "wb") as f:
+            f.write(resp.content)
+
+    def _trim_cache(self):
+        """按缓存数量上限清理最旧的音频，同时删除对应的封面。"""
+        audio_files = []
+        for name in os.listdir(self.cache_dir):
+            p = os.path.join(self.cache_dir, name)
+            if os.path.isfile(p) and name.lower().endswith(".m4a"):
+                audio_files.append((os.path.getmtime(p), p))
+        audio_files.sort()
+        while len(audio_files) > self.cache_limit:
+            _, p = audio_files.pop(0)
+            bvid = os.path.splitext(os.path.basename(p))[0]
+            cover = os.path.join(self.cache_dir, bvid + ".jpg")
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+            try:
+                os.remove(cover)
+            except Exception:
+                pass
+
+
+class CloudTapePlayer(QWidget):
+    """雲磁带播放器：卡片内容区 + 封面图 + 进度条与控制按钮。"""
+
+    def __init__(self, pet, parent=None):
+        super().__init__(parent)
+        self.pet = pet
+        self.setWindowTitle("雲磁带")
+        self.setWindowFlags(Qt.Window | Qt.WindowCloseButtonHint)
+        self.setFixedSize(500, 150)
+        if not pet.windowIcon().isNull():
+            self.setWindowIcon(pet.windowIcon())
+
+        self._fetcher = BiliAudioFetcher(
+            cache_dir=CLOUD_TAPE_DIR,
+            cache_limit=pet.settings.get("cloud_tape_cache_limit", 5),
+        )
+        self._fetcher.set_fav_url(pet.settings.get("cloud_tape_fav_url", ""))
+        self._fetcher.error.connect(self._on_fetch_error)
+        self._fetcher.ready.connect(self._on_audio_ready)
+
+        self._player = None
+        if QMediaPlayer is not None and QAudioOutput is not None:
+            self._player = QMediaPlayer(self)
+            self._audio_output = QAudioOutput(self)
+            self._player.setAudioOutput(self._audio_output)
+            self._player.positionChanged.connect(self._on_position_changed)
+            self._player.durationChanged.connect(self._on_duration_changed)
+            self._player.playbackStateChanged.connect(self._on_state_changed)
+            self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+            self._player.errorOccurred.connect(self._on_media_error)
+
+        self._bvid = ""
+        self._loop_mode = False
+        self._user_seeking = False
+        self._build_ui()
+        self.setStyleSheet("QWidget { background-color: #FAFAFA; }")
+        _apply_material(self)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(8)
+
+        # 内容卡片：左侧标题/信息/控制 + 右侧封面图
+        card = SimpleCardWidget(self)
+        card.setStyleSheet("background-color: #FFFFFF;")
+        card_layout = QHBoxLayout(card)
+        card_layout.setContentsMargins(12, 12, 12, 12)
+        card_layout.setSpacing(12)
+
+        left_layout = QVBoxLayout()
+        left_layout.setSpacing(6)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.song_label = BodyLabel("点击播放随机抽取歌切", card)
+        self.song_label.setTextFormat(Qt.PlainText)
+        self.song_label.setWordWrap(True)
+        self.song_label.setMinimumHeight(28)
+        self.song_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        # 显式指定深色文字，避免 Windows 深色主题下 Fluent 标签使用白色文字
+        # 而在白色卡片背景上不可见
+        self.song_label.setStyleSheet("color: #333333; background-color: transparent;")
+        left_layout.addWidget(self.song_label)
+
+        info_layout = QHBoxLayout()
+        info_layout.setSpacing(12)
+        self.bvid_label = CaptionLabel("", card)
+        self.bvid_label.setStyleSheet("background-color: transparent; color: #666666;")
+        self.bvid_label.installEventFilter(self)
+        info_layout.addWidget(self.bvid_label)
+        self.up_label = CaptionLabel("", card)
+        self.up_label.setStyleSheet("background-color: transparent; color: #666666;")
+        info_layout.addWidget(self.up_label)
+        info_layout.addStretch(1)
+        left_layout.addLayout(info_layout)
+
+        control_layout = QHBoxLayout()
+        control_layout.setSpacing(8)
+        self.progress = Slider(Qt.Horizontal, card)
+        self.progress.setRange(0, 0)
+        self.progress.setMaximumWidth(220)
+        self.progress.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.progress.installEventFilter(self)
+        self.progress.handle.installEventFilter(self)
+        control_layout.addWidget(self.progress, 1)
+
+        self.loop_btn = TransparentToolButton(FluentIcon.SYNC, card)
+        self.loop_btn.setToolTip("单曲循环：关")
+        self.loop_btn.setEnabled(self._player is not None)
+        self.loop_btn.setFixedSize(30, 30)
+        self.loop_btn.setIconSize(QSize(20, 20))
+        self.loop_btn.clicked.connect(self._toggle_loop)
+        self._update_loop_btn_visual()
+        control_layout.addWidget(self.loop_btn)
+
+        self.play_btn = TransparentToolButton(FluentIcon.PLAY_SOLID, card)
+        self.play_btn.setToolTip("播放 / 暂停")
+        self.play_btn.setEnabled(self._player is not None)
+        self.play_btn.setFixedSize(30, 30)
+        self.play_btn.setIconSize(QSize(20, 20))
+        self.play_btn.clicked.connect(self._play_or_pause)
+        control_layout.addWidget(self.play_btn)
+
+        self.next_btn = TransparentToolButton(FluentIcon.RIGHT_ARROW, card)
+        self.next_btn.setToolTip("换一首")
+        self.next_btn.setEnabled(self._player is not None)
+        self.next_btn.setFixedSize(30, 30)
+        self.next_btn.setIconSize(QSize(20, 20))
+        self.next_btn.clicked.connect(self._play_next)
+        control_layout.addWidget(self.next_btn)
+
+        left_layout.addLayout(control_layout)
+        card_layout.addLayout(left_layout, 1)
+
+        self.cover_label = QLabel("无封面", card)
+        self.cover_label.setFixedSize(120, 80)
+        self.cover_label.setAlignment(Qt.AlignCenter)
+        self.cover_label.setStyleSheet(
+            "background-color: #F0F0F0; color: #999999; border-radius: 4px;"
+        )
+        card_layout.addWidget(self.cover_label)
+
+        root.addWidget(card)
+
+    def _play_next(self):
+        if self._player is None:
+            self.song_label.setText("当前环境缺少媒体播放组件，无法播放。")
+            self.bvid_label.setText("")
+            self.up_label.setText("")
+            self.cover_label.setText("无封面")
+            return
+        self.song_label.setText("正在抽取歌切……")
+        self.bvid_label.setText("")
+        self.up_label.setText("")
+        self.cover_label.setText("加载中…")
+        self.cover_label.setPixmap(QPixmap())
+        self._fetcher.fetch_and_play(exclude_bvid=self._bvid)
+        self.loop_btn.setEnabled(True)
+        self.play_btn.setEnabled(True)
+        self.next_btn.setEnabled(True)
+
+    def _on_audio_ready(self, path, title, up_name, cover_path):
+        if self._player is None:
+            return
+        self._bvid = os.path.splitext(os.path.basename(path))[0]
+        self._player.setSource(QUrl.fromLocalFile(path))
+        display_title = title.strip() if title else self._bvid
+        self.song_label.setText(display_title)
+        self.song_label.adjustSize()
+        self.song_label.updateGeometry()
+        self.bvid_label.setText("BV：{}".format(self._bvid))
+        self.up_label.setText("UP：{}".format(up_name or "未知"))
+        self._load_cover(cover_path)
+        self._player.play()
+
+    def _load_cover(self, cover_path):
+        if not cover_path or not os.path.exists(cover_path):
+            self.cover_label.setText("无封面")
+            self.cover_label.setPixmap(QPixmap())
+            return
+        pix = QPixmap(cover_path)
+        if pix.isNull():
+            self.cover_label.setText("无封面")
+            self.cover_label.setPixmap(QPixmap())
+            return
+        scaled = pix.scaled(
+            self.cover_label.size(),
+            Qt.KeepAspectRatio,
+            Qt.SmoothTransformation,
+        )
+        self.cover_label.setPixmap(scaled)
+
+    def _on_fetch_error(self, msg):
+        self.song_label.setText(msg)
+        self.bvid_label.setText("")
+        self.up_label.setText("")
+        self.cover_label.setText("无封面")
+        self.cover_label.setPixmap(QPixmap())
+
+    def _on_position_changed(self, pos):
+        if self._user_seeking:
+            return
+        self.progress.setValue(pos)
+
+    def _on_duration_changed(self, duration):
+        self.progress.setRange(0, duration)
+
+    def _on_state_changed(self, state):
+        if state == QMediaPlayer.PlayingState:
+            self.play_btn.setIcon(FluentIcon.PAUSE.icon())
+        else:
+            self.play_btn.setIcon(FluentIcon.PLAY_SOLID.icon())
+
+    def _on_media_status_changed(self, status):
+        if status != QMediaPlayer.MediaStatus.EndOfMedia or self._player is None:
+            return
+        if self._loop_mode:
+            self._player.setPosition(0)
+            self._player.play()
+        else:
+            self._play_next()
+
+    def _on_media_error(self, error, error_string):
+        self.song_label.setText("播放错误：{}".format(error_string))
+
+    def _play_or_pause(self):
+        if self._player is None:
+            return
+        if self._player.playbackState() == QMediaPlayer.PlayingState:
+            self._player.pause()
+        else:
+            if self._player.source().isEmpty():
+                self._play_next()
+            else:
+                self._player.play()
+
+    def _toggle_loop(self):
+        self._loop_mode = not self._loop_mode
+        self.loop_btn.setToolTip(
+            "单曲循环：开" if self._loop_mode else "单曲循环：关"
+        )
+        self._update_loop_btn_visual()
+
+    def _update_loop_btn_visual(self):
+        if self._loop_mode:
+            self.loop_btn.setStyleSheet(
+                "QToolButton { background-color: #96B5DD; border: none; border-radius: 15px; }"
+            )
+        else:
+            self.loop_btn.setStyleSheet(
+                "QToolButton { background-color: transparent; border: none; }"
+            )
+
+    def eventFilter(self, obj, event):
+        if obj is self.bvid_label:
+            if (
+                event.type() == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.RightButton
+            ):
+                self._copy_bvid()
+            return False
+        if obj is self.progress or obj is self.progress.handle:
+            et = event.type()
+            if et == QEvent.Type.MouseButtonPress:
+                self._user_seeking = True
+            elif et == QEvent.Type.MouseButtonRelease:
+                self._user_seeking = False
+                if self._player is not None:
+                    self._player.setPosition(self.progress.value())
+            # 允许鼠标点击/拖动，继续屏蔽滚轮与键盘，避免误操作
+            if et in (QEvent.Type.Wheel, QEvent.Type.KeyPress):
+                return True
+        return super().eventFilter(obj, event)
+
+    def _copy_bvid(self):
+        """右键 BV 号标签时：若已加载 BV 号则写入剪贴板并弹出 3.33 秒提示。"""
+        if not self._bvid:
+            return
+        QApplication.clipboard().setText(self._bvid)
+        self._show_copy_feedback()
+
+    def _show_copy_feedback(self):
+        """在雲磁带窗口底部居中显示已复制反馈，3.33 秒后自动消失。"""
+        if not hasattr(self, "_copy_feedback"):
+            self._copy_feedback = QLabel("✔️已复制 BV 号", self)
+            self._copy_feedback.setStyleSheet(
+                "QLabel { color: #96B5DD; background-color: rgba(255,255,255,220); "
+                "border-radius: 8px; padding: 5px 12px; font-size: 12px; }"
+            )
+            self._copy_feedback.adjustSize()
+        self._copy_feedback.move(
+            (self.width() - self._copy_feedback.width()) // 2,
+            10,
+        )
+        self._copy_feedback.show()
+        self._copy_feedback.raise_()
+        QTimer.singleShot(3330, self._copy_feedback.hide)
+
+    def closeEvent(self, event):
+        if self._player is not None:
+            self._player.stop()
+        event.accept()
+def start_f5_listener(window):
+    try:
+        from pynput import keyboard
+    except ImportError:
+        return None
+
+    def on_press(key):
+        if key == keyboard.Key.f5:
+            window.f5_pressed.emit()
+
+    listener = keyboard.Listener(on_press=on_press)
+    listener.daemon = True
+    listener.start()
+    return listener
+
+
+# ---------------------------------------------------------------------------
+# 入口：主窗口 + 系统托盘
+# ---------------------------------------------------------------------------
+def main():
+    install_crash_log()
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName(APP_NAME)
+    setThemeColor("#96B5DD", save=False)
+
+    window = PetWindow()
+
+    # 启动时默认位于屏幕右下角（不贴边隐藏）
+    screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        avail = screen.availableGeometry()
+        window.move(
+            avail.right() - window.width() - 40,
+            avail.bottom() - window.height() - 40,
+        )
+
+    # 托盘图标：取“戳戳.gif”首帧
+    icon_pix = QPixmap(resource_path(os.path.join("assets", ACTION_GIFS["idle_day"])))
+    icon = QIcon(
+        icon_pix.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    )
+    window.setWindowIcon(icon)
+
+    tray = QSystemTrayIcon(icon, app)
+    tray.setToolTip(APP_NAME)
+    tray_menu = RoundMenu(parent=window)
+
+    tray_menu.addAction(Action(
+        FluentIcon.VIEW, "显示",
+        triggered=lambda: (window.show(), window.raise_())))
+    tray_menu.addAction(Action(
+        FluentIcon.SETTING, "设置", triggered=window.show_settings))
+    tray_menu.addAction(Action(
+        FluentIcon.CLOSE, "退出", triggered=app.quit))
+
+    tray.setContextMenu(tray_menu)
+    tray.show()
+    window.tray = tray
+
+    # B站动态 / 直播提醒后台线程
+    monitor = BilibiliMonitor(window)
+    window.set_monitor(monitor)
+    if requests is not None or webdriver is not None:
+        thread = threading.Thread(target=monitor.run, daemon=True)
+        thread.start()
+        app.aboutToQuit.connect(monitor.stop)
+
+    start_f5_listener(window)
+
+    window.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

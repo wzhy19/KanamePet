@@ -1,0 +1,8 @@
+PySide6
+PySide6-Fluent-Widgets
+pynput
+send2trash
+requests
+selenium
+webdriver-manager
+pyinstaller

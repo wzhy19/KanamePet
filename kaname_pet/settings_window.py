@@ -1,0 +1,348 @@
+# -*- coding: utf-8 -*-
+"""设置面板：左侧竖排“通用 / 网络 / 关于”标签页。"""
+
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QHBoxLayout,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    FluentIcon,
+    FluentWindow,
+    LineEdit,
+    PushButton,
+    RadioButton,
+    SimpleCardWidget,
+    SmoothScrollArea,
+    SpinBox,
+    StrongBodyLabel,
+    SwitchButton,
+    TitleLabel,
+)
+
+from .constants import (
+    APP_DATE,
+    APP_NAME,
+    APP_VERSION,
+    DEFAULT_SETTINGS,
+)
+from .ui_common import _apply_material
+from .utils import save_settings
+
+# ---------------------------------------------------------------------------
+# 设置面板（Fluent）：左侧竖排“通用 / 关于”标签页，入口在系统托盘菜单。
+# ---------------------------------------------------------------------------
+class GeneralPage(QWidget):
+    """通用设置：桌宠始终置顶、开机自动启动。"""
+
+    def __init__(self, pet, parent=None):
+        super().__init__(parent)
+        self.setObjectName("general")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(14)
+        layout.addWidget(TitleLabel("通用", self))
+
+        top_card = SimpleCardWidget(self)
+        top_row = QHBoxLayout(top_card)
+        top_row.setContentsMargins(16, 12, 16, 12)
+        top_row.addWidget(BodyLabel("始终置顶", top_card))
+        top_row.addStretch(1)
+        self.top_switch = SwitchButton(top_card)
+        self.top_switch.setOnText("开")
+        self.top_switch.setOffText("关")
+        self.top_switch.setChecked(pet.settings.get("always_on_top", True))
+        self.top_switch.checkedChanged.connect(pet.apply_always_on_top)
+        top_row.addWidget(self.top_switch)
+        layout.addWidget(top_card)
+
+        start_card = SimpleCardWidget(self)
+        start_row = QHBoxLayout(start_card)
+        start_row.setContentsMargins(16, 12, 16, 12)
+        start_row.addWidget(BodyLabel("开机自启", start_card))
+        start_row.addStretch(1)
+        self.start_switch = SwitchButton(start_card)
+        self.start_switch.setOnText("开")
+        self.start_switch.setOffText("关")
+        self.start_switch.setChecked(pet.settings.get("auto_start", False))
+        self.start_switch.checkedChanged.connect(pet.apply_auto_start)
+        start_row.addWidget(self.start_switch)
+        layout.addWidget(start_card)
+
+        feed_card = SimpleCardWidget(self)
+        feed_row = QHBoxLayout(feed_card)
+        feed_row.setContentsMargins(16, 12, 16, 12)
+        feed_row.addWidget(BodyLabel("投喂文件（删除至回收站）", feed_card))
+        feed_row.addStretch(1)
+        self.feed_switch = SwitchButton(feed_card)
+        self.feed_switch.setOnText("开")
+        self.feed_switch.setOffText("关")
+        self.feed_switch.setChecked(pet.settings.get("file_feed", True))
+        self.feed_switch.checkedChanged.connect(pet.apply_file_feed)
+        feed_row.addWidget(self.feed_switch)
+        layout.addWidget(feed_card)
+
+        click_card = SimpleCardWidget(self)
+        click_row = QHBoxLayout(click_card)
+        click_row.setContentsMargins(16, 12, 16, 12)
+        click_row.addWidget(BodyLabel("鼠标穿透", click_card))
+        click_row.addStretch(1)
+        self.click_switch = SwitchButton(click_card)
+        self.click_switch.setOnText("开")
+        self.click_switch.setOffText("关")
+        self.click_switch.setChecked(pet.settings.get("click_through", False))
+        self.click_switch.checkedChanged.connect(pet.apply_click_through)
+        click_row.addWidget(self.click_switch)
+        layout.addWidget(click_card)
+
+        layout.addStretch(1)
+
+
+class AboutPage(QWidget):
+    """关于：版本、日期、制作信息与功能描述。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("about")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(8)
+        layout.addWidget(TitleLabel(APP_NAME, self))
+        layout.addWidget(
+            StrongBodyLabel(
+                "v{} · 更新于 {}".format(APP_VERSION, APP_DATE), self
+            )
+        )
+        layout.addSpacing(8)
+        desc_lines = [
+            "功能描述：",
+            "· B站提醒：自动检测要的新动态与开播（可在设置关闭）；中键点桌宠可触发检测。",
+            "· 雲磁带：右键桌宠，在“雲磁带”收听要的歌切等投稿（可在设置更改来源）。",
+            "· 雲储存：右键桌宠，在“雲储存”管理记忆/设为任务/总览DDL/右键复制。",
+            "· 定时提醒：右键桌宠，点“设置提醒”可设定“要计时”或“要闹钟”。",
+            "· 点击连击：单击/双击/连续单击桌宠，触发不同反应。",
+            "· 拖动桌宠：按住鼠标左键拖动桌宠，拖到屏幕边缘可停靠。",
+            "· 悬停互动：鼠标在桌宠上停留片刻，概率触发互动。",
+            "· 滚轮互动：在桌宠上滚动滚轮，请要喝奶茶，或为要打call。",
+            "· 边缘停靠：把桌宠拖到屏幕四边，她会扒着边缘探头或躲进纸箱。",
+            "· 投喂文件：拖动文件到桌宠身上，投喂桌宠（可在设置关闭）。",
+            "· 存入记忆：拖动文本到桌宠身上，将内容存入雲储存。",
+            "· 创造记忆：右键桌宠，点“创造记忆”可新增一条记忆。",
+            "· 系统托盘：系统托盘的右键提供显示/设置/退出。",
+            "· 隐藏桌宠：右键桌宠，可选择隐藏桌宠。",
+            "· 鼠标穿透：右键桌宠，可选择鼠标穿透，桌宠不再响应鼠标；在设置中关闭。",
+            "· 刷新动作：按下 F5，在电脑刷新的同时，桌宠会帮忙擦下屏幕。",
+            "· 昼夜待机：白天待机时戳戳，深夜待机时呼呼大睡。",
+            "· 放置动作：待机时间久了，桌宠有概率主动尝试互动。",
+        ]
+        # 功能描述放入可滚动区域，避免长文本过度占用关于页空间
+        desc = BodyLabel("\n".join(desc_lines), self)
+        desc.setWordWrap(True)
+        desc_container = QWidget(self)
+        desc_layout = QVBoxLayout(desc_container)
+        desc_layout.setContentsMargins(0, 0, 0, 0)
+        desc_layout.addWidget(desc)
+
+        scroll = SmoothScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(desc_container)
+        scroll.setMaximumHeight(233)
+        scroll.setFrameShape(SmoothScrollArea.NoFrame)
+        layout.addWidget(scroll)
+
+        layout.addSpacing(8)
+        layout.addWidget(
+            CaptionLabel(
+                "制作人员：雲记忆（零赫兹0Hz、是v_flower捏、Rakka647、落单末格、豆苗哒诺哒、Sakulaigii）",
+                self,
+            )
+        )
+        layout.addWidget(CaptionLabel("GIF版权归画师 @春也Haruya 所有", self))
+        layout.addStretch(1)
+
+
+class NetworkPage(QWidget):
+    """网络设置：新动态/开播提醒与雲磁带来源/缓存。"""
+
+    DEFAULT_FAV_URL = DEFAULT_SETTINGS["cloud_tape_fav_url"]
+
+    def __init__(self, pet, parent=None):
+        super().__init__(parent)
+        self.setObjectName("network")
+        self.pet = pet
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(14)
+
+        # B站新动态 / 开播提醒
+        layout.addWidget(TitleLabel("B站新动态 / 开播提醒", self))
+        reminder_card = SimpleCardWidget(self)
+        reminder_layout = QVBoxLayout(reminder_card)
+        reminder_layout.setContentsMargins(16, 12, 16, 12)
+        reminder_layout.setSpacing(10)
+
+        switch_row = QHBoxLayout()
+        switch_row.addWidget(BodyLabel("后台自动查询", reminder_card))
+        switch_row.addStretch(1)
+        self.reminder_switch = SwitchButton(reminder_card)
+        self.reminder_switch.setOnText("开")
+        self.reminder_switch.setOffText("关")
+        self.reminder_switch.setChecked(pet.settings.get("bilibili_reminder", True))
+        self.reminder_switch.checkedChanged.connect(self._on_reminder_toggled)
+        switch_row.addWidget(self.reminder_switch)
+        reminder_layout.addLayout(switch_row)
+
+        self.interval_row = QHBoxLayout()
+        self.interval_row.addWidget(BodyLabel("非高峰查询间隔（分钟）", reminder_card))
+        self.interval_row.addStretch(1)
+        self.interval_spin = SpinBox(reminder_card)
+        self.interval_spin.setRange(1, 60)
+        self.interval_spin.setValue(pet.settings.get("bilibili_poll_interval_min", 10))
+        self.interval_spin.valueChanged.connect(self._save_reminder)
+        self.interval_row.addWidget(self.interval_spin)
+        reminder_layout.addLayout(self.interval_row)
+
+        route_row = QHBoxLayout()
+        route_row.addWidget(BodyLabel("动态查询技术路线", reminder_card))
+        route_row.addStretch(1)
+        self.route_group = QButtonGroup(reminder_card)
+        self.route_edge = RadioButton("Edge 无头浏览器", reminder_card)
+        self.route_requests = RadioButton("requests/WBI 接口", reminder_card)
+        self.route_group.addButton(self.route_edge)
+        self.route_group.addButton(self.route_requests)
+        self.route_group.setExclusive(True)
+        if pet.settings.get("bilibili_route", "edge") == "requests":
+            self.route_requests.setChecked(True)
+        else:
+            self.route_edge.setChecked(True)
+        self.route_edge.toggled.connect(self._save_route)
+        self.route_requests.toggled.connect(self._save_route)
+        route_row.addWidget(self.route_edge)
+        route_row.addWidget(self.route_requests)
+        reminder_layout.addLayout(route_row)
+        layout.addWidget(reminder_card)
+
+        # 雲磁带
+        layout.addWidget(TitleLabel("雲磁带", self))
+        url_card = SimpleCardWidget(self)
+        url_layout = QVBoxLayout(url_card)
+        url_layout.setContentsMargins(16, 12, 16, 12)
+        url_layout.setSpacing(8)
+
+        url_layout.addWidget(BodyLabel("歌切收藏夹URL 或 歌切合集URL", url_card))
+
+        self.url_edit = LineEdit(url_card)
+        self.url_edit.setText(pet.settings.get("cloud_tape_fav_url", ""))
+        self.url_edit.setPlaceholderText(
+            "https://space.bilibili.com/.../favlist?fid=... 或 .../lists/...?type=season"
+        )
+        url_layout.addWidget(self.url_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        self.default_btn = PushButton("恢复默认", url_card)
+        self.default_btn.clicked.connect(self._restore_default_url)
+        btn_row.addWidget(self.default_btn)
+        self.apply_btn = PushButton("应用自定义", url_card)
+        self.apply_btn.clicked.connect(self._apply_url)
+        btn_row.addWidget(self.apply_btn)
+        self.clear_btn = PushButton("清空", url_card)
+        self.clear_btn.clicked.connect(self._clear_url)
+        btn_row.addWidget(self.clear_btn)
+        url_layout.addLayout(btn_row)
+        layout.addWidget(url_card)
+
+        note = CaptionLabel(
+            "请确保填入的收藏夹处于公开状态（播放器无法访问私密收藏夹）", self
+        )
+        note.setStyleSheet("color: #888888;")
+        layout.addWidget(note)
+
+        limit_card = SimpleCardWidget(self)
+        limit_row = QHBoxLayout(limit_card)
+        limit_row.setContentsMargins(16, 12, 16, 12)
+        limit_row.addWidget(BodyLabel("本地缓存数量上限", limit_card))
+        limit_row.addStretch(1)
+        self.limit_spin = SpinBox(limit_card)
+        self.limit_spin.setRange(1, 50)
+        self.limit_spin.setValue(pet.settings.get("cloud_tape_cache_limit", 5))
+        self.limit_spin.valueChanged.connect(self._save_cloud_tape)
+        limit_row.addWidget(self.limit_spin)
+        layout.addWidget(limit_card)
+
+        # 按当前设置同步间隔行可见性
+        self._on_reminder_toggled()
+
+        layout.addStretch(1)
+
+    def _on_reminder_toggled(self):
+        """后台自动查询开关切换：保存设置并同步非高峰间隔行的可见性。"""
+        self._save_reminder()
+        on = self.reminder_switch.isChecked()
+        # 隐藏/显示整行；同时禁用输入框作为二次保护
+        self.interval_row.setEnabled(on)
+        # 通过父控件可见性实现整行隐藏（QLayout 本身无 setVisible，操作其管理的父卡片内占位）
+        for i in range(self.interval_row.count()):
+            item = self.interval_row.itemAt(i)
+            if item and item.widget():
+                item.widget().setVisible(on)
+
+    def _save_reminder(self):
+        self.pet.settings["bilibili_reminder"] = self.reminder_switch.isChecked()
+        self.pet.settings["bilibili_poll_interval_min"] = self.interval_spin.value()
+        save_settings(self.pet.settings)
+
+    def _save_route(self):
+        route = "requests" if self.route_requests.isChecked() else "edge"
+        if self.pet.settings.get("bilibili_route", "edge") == route:
+            return
+        self.pet.settings["bilibili_route"] = route
+        save_settings(self.pet.settings)
+        self.pet.reset_bilibili_client()
+
+    def _apply_url(self):
+        self._save_cloud_tape()
+
+    def _restore_default_url(self):
+        self.url_edit.setText(self.DEFAULT_FAV_URL)
+        self._save_cloud_tape()
+
+    def _clear_url(self):
+        self.url_edit.setText("")
+        self._save_cloud_tape()
+
+    def _save_cloud_tape(self):
+        self.pet.settings["cloud_tape_fav_url"] = self.url_edit.text().strip()
+        self.pet.settings["cloud_tape_cache_limit"] = self.limit_spin.value()
+        save_settings(self.pet.settings)
+        if self.pet._cloud_tape is not None:
+            self.pet._cloud_tape._fetcher.set_fav_url(
+                self.pet.settings["cloud_tape_fav_url"]
+            )
+            self.pet._cloud_tape._fetcher.set_cache_limit(
+                self.pet.settings["cloud_tape_cache_limit"]
+            )
+
+
+class SettingsWindow(FluentWindow):
+    """设置面板：左侧竖排标签页导航。"""
+
+    def __init__(self, pet):
+        super().__init__()
+        self.setWindowTitle("设置")
+        if not pet.windowIcon().isNull():
+            self.setWindowIcon(pet.windowIcon())
+        self.resize(720, 420)
+        self.general_page = GeneralPage(pet, self)
+        self.network_page = NetworkPage(pet, self)
+        self.about_page = AboutPage(self)
+        self.addSubInterface(self.general_page, FluentIcon.SETTING, "通用")
+        self.addSubInterface(
+            self.network_page, FluentIcon.GLOBE, "网络"
+        )
+        self.addSubInterface(self.about_page, FluentIcon.INFO, "关于")
+        _apply_material(self)
+

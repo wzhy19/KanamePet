@@ -1,0 +1,5 @@
+零赫兹要不要试试加上把鼠标移动到bv号上后可以短按右键复制bv号
+
+雲磁带
+播放出错：（'Connection aborted.',RemoteDisconnected('Remote end closed connection without response'))
+发生问题时使用的收藏夹链接（供测试）：https://space.bilibili.com/548363712/favlist?fid=3162784212&ftype=create
