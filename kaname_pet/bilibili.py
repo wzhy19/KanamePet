@@ -258,12 +258,12 @@ class BilibiliAPIClient:
         return None, skipped_pinned, skipped_live
 
     def _extract_live_on_from_items(self, items):
-        """从动态列表里的 live_play_info 推断直播状态。"""
-        for it in items or []:
-            live = it.get("live_play_info")
-            if live and live.get("live_status") == 1:
-                return True
-        return False
+        """从动态列表里是否存在直播卡片推断直播状态。
+
+        B 站动态列表中的直播卡片即代表当前正在直播，因此直接复用
+        _is_live_card 的判断：存在任意直播卡片即认为在播。
+        """
+        return any(self._is_live_card(it) for it in items or [])
 
     def _do_fetch(self):
         """发起一次带 WBI 签名的动态接口请求，返回原始 JSON。"""
@@ -438,6 +438,7 @@ class BilibiliMonitor(QObject):
 
     new_dynamic = Signal(str, str)  # text, link
     live_started = Signal()
+    want_play = Signal()  # 非高峰自动轮询且没有新动态/开播时发射，用于播放 want
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -474,44 +475,74 @@ class BilibiliMonitor(QObject):
         except Exception:
             pass
 
-    def _poll_interval(self):
-        """高峰 16-17 点、19:30-21:30 每 2 分钟轮询，其余使用设置中的非高峰间隔。"""
+    def _is_peak(self):
+        """判断当前是否处于高峰时段（16-17 点、19:30-21:30，中国大陆时间）。"""
         china_now = datetime.now(timezone(timedelta(hours=8)))
         hour = china_now.hour + china_now.minute / 60.0
-        if (16 <= hour < 17) or (19.5 <= hour < 21.5):
+        return (16 <= hour < 17) or (19.5 <= hour < 21.5)
+
+    def _poll_interval(self):
+        """高峰 16-17 点、19:30-21:30 每 2 分钟轮询，其余使用设置中的非高峰间隔。"""
+        if self._is_peak():
             return 120
         interval_min = 10
         if self.pet is not None:
             interval_min = self.pet.settings.get("bilibili_poll_interval_min", 10)
         return max(1, interval_min) * 60
 
-    def check_dynamic(self):
-        """查询最新动态，若有变化则发射新动态信号；同时检测直播状态。"""
+    def check_dynamic(self, manual=False):
+        """查询最新动态，若有变化则发射新动态信号；同时检测直播状态。
+
+        参数：
+            manual: 是否为鼠标中键手动触发。手动触发不额外发射 want_play。
+        """
+        # 只在获取客户端和读取设置时加锁，耗时的 fetch 放到锁外执行，
+        # 避免设置里切换路线时主线程被长时间阻塞。
         with self._check_lock:
             _log_info("开始检查B站动态/直播状态")
             self._ensure_client()
-            result = self._client.fetch_latest_dynamic() if self._client else None
-            if result is None:
-                _log_info("B站动态检查未获取到结果")
+            client = self._client
+
+        result = client.fetch_latest_dynamic() if client else None
+
+        with self._check_lock:
+            # 如果查询期间用户切换了路线，客户端已被重置，丢弃本次结果
+            if client is not self._client:
+                _log_info("查询期间路线已切换，丢弃本次结果")
                 return
-            did, text, link, live_on = result
-            if did is not None:
-                if self._last_dynamic_id is None:
-                    self._last_dynamic_id = did
-                    self._save_last_dynamic(did)
-                    _log_info("首次运行，记录当前最新动态ID: {}".format(did))
-                elif did != self._last_dynamic_id:
-                    self._last_dynamic_id = did
-                    self._save_last_dynamic(did)
-                    _log_info("检测到新动态，发射提醒信号: {}".format(did))
-                    self.new_dynamic.emit(text, link)
-            if live_on:
-                if not self._flag_livestream:
-                    self._flag_livestream = True
-                    _log_info("检测到要开播，发射开播提醒信号")
-                    self.live_started.emit()
-            else:
-                self._flag_livestream = False
+
+        if result is None:
+            _log_info("B站动态检查未获取到结果")
+            if not manual and not self._is_peak():
+                self.want_play.emit()
+            return
+
+        did, text, link, live_on = result
+        has_news = False
+        if did is not None:
+            if self._last_dynamic_id is None:
+                self._last_dynamic_id = did
+                self._save_last_dynamic(did)
+                _log_info("首次运行，记录当前最新动态ID: {}".format(did))
+            elif did != self._last_dynamic_id:
+                self._last_dynamic_id = did
+                self._save_last_dynamic(did)
+                _log_info("检测到新动态，发射提醒信号: {}".format(did))
+                has_news = True
+                self.new_dynamic.emit(text, link)
+        if live_on:
+            if not self._flag_livestream:
+                self._flag_livestream = True
+                _log_info("检测到要开播，发射开播提醒信号")
+                has_news = True
+                self.live_started.emit()
+        else:
+            self._flag_livestream = False
+
+        # 自动查询 want 规则：低频每次必播；高频只有检测到新动态/开播才播。
+        # 手动查询由 _play_want 直接播放，不通过本信号。
+        if not manual and (not self._is_peak() or has_news):
+            self.want_play.emit()
 
     def run(self):
         """后台循环：启动时立即检查一次，之后按轮询间隔检查。"""
@@ -519,11 +550,11 @@ class BilibiliMonitor(QObject):
             _log_info("B站新动态/开播提醒已关闭，后台轮询不启动")
             return
         self._poll_counter = 0
-        self.check_dynamic()
+        self.check_dynamic(manual=False)
         while not self._stop.is_set():
             interval = self._poll_interval()
             if self._poll_counter >= interval:
-                self.check_dynamic()
+                self.check_dynamic(manual=False)
                 self._poll_counter = 0
             time.sleep(1)
             self._poll_counter += 1
@@ -533,6 +564,6 @@ class BilibiliMonitor(QObject):
 
     def manual_check_dynamic(self):
         """鼠标中键等手动触发：在后台线程立即检查一次动态。"""
-        threading.Thread(target=self.check_dynamic, daemon=True).start()
+        threading.Thread(target=self.check_dynamic, args=(True,), daemon=True).start()
 
 

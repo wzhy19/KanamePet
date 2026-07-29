@@ -5,6 +5,7 @@ import json
 import os
 import random
 import re
+import sys
 import time
 import traceback
 from collections import deque
@@ -83,10 +84,13 @@ from .utils import (
     _log_error,
     is_night,
     load_settings,
+    open_netease_playlist,
     parse_deadline,
     resource_path,
     save_settings,
     set_auto_start,
+    set_win_topmost,
+    trigger_screenshot,
 )
 
 try:
@@ -125,6 +129,7 @@ class PetWindow(QWidget):
         self._pending_shout = False
         self._suppress_click = False  # 双击后忽略紧随的第二次松手，避免多计一次互动
         self._wall_edge = None        # 当前停靠的边缘（WALL 状态下有效）
+        self._ctrl_click_pressed = False     # Ctrl+左键按下标志，用于打开网易云歌单
 
         # 10 秒时间窗口内的连击互动计数（1 摸头 / 2 变态 / 3 慌 / 4+ 生气）；
         # 处于反应状态中时窗口缩短为 5 秒（见 _play_click_reaction）
@@ -182,6 +187,7 @@ class PetWindow(QWidget):
         self._monitor = monitor
         monitor.new_dynamic.connect(self._on_new_dynamic)
         monitor.live_started.connect(self._on_live_started)
+        monitor.want_play.connect(lambda: self._play_action("want"))
 
     def reset_bilibili_client(self):
         """B站查询技术路线切换后，让监控线程下次检查时重建客户端。"""
@@ -189,12 +195,11 @@ class PetWindow(QWidget):
             self._monitor.reset_client()
 
     def _on_new_dynamic(self, text, link):
-        """新动态提醒：先显示对话框，再播放 want；对话框优先级最高。"""
+        """新动态提醒：显示对话框。want 统一由 want_play 信号驱动。"""
         self._show_alert("要的新动态！", "『{}』".format(text), link or BILIBILI_DYNAMIC_URL)
-        self._play_action("want")
 
     def _on_live_started(self):
-        """开播提醒：显示对话框。"""
+        """开播提醒：显示对话框。want 统一由 want_play 信号驱动。"""
         self._show_alert("要开播！", "要开播啦！", BILIBILI_LIVE_URL)
 
     def _show_alert(self, title, body, link):
@@ -258,7 +263,7 @@ class PetWindow(QWidget):
         """完成任务等值得庆祝的时刻：播放“点赞.gif”。"""
         self._play_action("praise")
 
-    def _play(self, rel_path, loops, mirrored=False, flipped=False):
+    def _play(self, rel_path, loops, mirrored=False, flipped=False, pingpong=False):
         self._idle_timer.stop()
         if self.player is not None:
             self.player.stop()
@@ -273,6 +278,7 @@ class PetWindow(QWidget):
             flipped=flipped,
             scale=DISPLAY_SCALE,
             parent=self,
+            pingpong=pingpong,
         )
         if player.is_empty:
             player.deleteLater()
@@ -323,11 +329,17 @@ class PetWindow(QWidget):
             self._play_want()
             return
         if event.button() == Qt.LeftButton:
+            if event.modifiers() & Qt.ControlModifier:
+                self._ctrl_click_pressed = True
+                self._press_pos = event.globalPosition().toPoint()
+                return
             self._press_pos = event.globalPosition().toPoint()
             self._drag_offset = (
                 event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             )
             self._dragged = False
+        if event.button() == Qt.RightButton:
+            pass  # 由 contextMenuEvent 弹出右键菜单
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is None or not (event.buttons() & Qt.LeftButton):
@@ -346,6 +358,16 @@ class PetWindow(QWidget):
         self.move(self._clamp_pos(pos - self._drag_offset, pos))
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._ctrl_click_pressed:
+            self._ctrl_click_pressed = False
+            if (
+                self._press_pos is not None
+                and (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
+                < DRAG_THRESHOLD
+            ):
+                open_netease_playlist()
+            self._press_pos = None
+            return
         if event.button() != Qt.LeftButton:
             return
         if self._dragged:
@@ -452,7 +474,13 @@ class PetWindow(QWidget):
         key, mirrored, flipped, _freeze = WALL_EDGES[edge]
         self.state = WALL
         self._wall_edge = edge
-        self._play(ACTION_GIFS[key], loops=0, mirrored=mirrored, flipped=flipped)
+        self._play(
+            ACTION_GIFS[key],
+            loops=0,
+            mirrored=mirrored,
+            flipped=flipped,
+            pingpong=True,
+        )
         if self.player is not None and not (hover_resume and self.underMouse()):
             self.player.show_frame(0)
 
@@ -540,6 +568,9 @@ class PetWindow(QWidget):
         super().showEvent(event)
         if self._countdown_end is not None:
             self._countdown_widget.show()
+        # 始终置顶开启时，窗口每次显示都用 Windows API 再置顶一次兜底
+        if self.settings.get("always_on_top", True) and sys.platform == "win32":
+            set_win_topmost(int(self.winId()), True)
         self.place_overlays()
 
     def hideEvent(self, event):
@@ -593,7 +624,6 @@ class PetWindow(QWidget):
         self._last_ddl_remind = now
         self._bubble.show_text(msg, priority=True)
 
-    # ------------------------------------------------------------- 右键菜单
     def contextMenuEvent(self, event):
         menu = RoundMenu(parent=self)
         # 第 1 组：纯互动
@@ -619,6 +649,8 @@ class PetWindow(QWidget):
             FluentIcon.MUSIC, "雲磁带", triggered=self._show_cloud_tape))
         menu.addAction(Action(
             FluentIcon.RINGER, "设置提醒", triggered=self._set_reminder))
+        menu.addAction(Action(
+            FluentIcon.CLIPPING_TOOL, "截图", triggered=trigger_screenshot))
         menu.addSeparator()
         # 第 3 组：窗口控制
         menu.addAction(Action(
@@ -979,6 +1011,9 @@ class PetWindow(QWidget):
             w.setWindowFlags(flags)
             if visible:
                 w.show()
+            # Windows 下再用 SetWindowPos 兜底，减少极偶发的置顶失效
+            if sys.platform == "win32":
+                set_win_topmost(int(w.winId()), on)
         # 同步设置面板开关
         if self._settings_window is not None:
             sw = self._settings_window.general_page.top_switch

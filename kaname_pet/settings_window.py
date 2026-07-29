@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""设置面板：左侧竖排“通用 / 网络 / 关于”标签页。"""
+"""设置面板 - 左侧竖排“通用 / 网络 / 关于”标签页"""
 
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -33,10 +33,10 @@ from .ui_common import _apply_material
 from .utils import save_settings
 
 # ---------------------------------------------------------------------------
-# 设置面板（Fluent）：左侧竖排“通用 / 关于”标签页，入口在系统托盘菜单。
+# 设置面板 (Fluent)  - 左侧竖排“通用 / 关于”标签页, 入口在系统托盘菜单
 # ---------------------------------------------------------------------------
 class GeneralPage(QWidget):
-    """通用设置：桌宠始终置顶、开机自动启动。"""
+    """通用设置 - 桌宠始终置顶、开机自动启动"""
 
     def __init__(self, pet, parent=None):
         super().__init__(parent)
@@ -75,7 +75,7 @@ class GeneralPage(QWidget):
         feed_card = SimpleCardWidget(self)
         feed_row = QHBoxLayout(feed_card)
         feed_row.setContentsMargins(16, 12, 16, 12)
-        feed_row.addWidget(BodyLabel("投喂文件（删除至回收站）", feed_card))
+        feed_row.addWidget(BodyLabel("投喂文件 (删除至回收站) ", feed_card))
         feed_row.addStretch(1)
         self.feed_switch = SwitchButton(feed_card)
         self.feed_switch.setOnText("开")
@@ -102,7 +102,7 @@ class GeneralPage(QWidget):
 
 
 class AboutPage(QWidget):
-    """关于：版本、日期、制作信息与功能描述。"""
+    """关于 - 版本、日期、制作信息与功能描述"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -118,30 +118,34 @@ class AboutPage(QWidget):
         )
         layout.addSpacing(8)
         desc_lines = [
-            "功能描述：",
-            "· B站提醒：自动检测要的新动态与开播（可在设置关闭）；中键点桌宠可触发检测。",
-            "· 雲磁带：右键桌宠，在“雲磁带”收听要的歌切等投稿（可在设置更改来源）。",
-            "· 雲储存：右键桌宠，在“雲储存”管理记忆/设为任务/总览DDL/右键复制。",
-            "· 定时提醒：右键桌宠，点“设置提醒”可设定“要计时”或“要闹钟”。",
-            "· 点击连击：单击/双击/连续单击桌宠，触发不同反应。",
-            "· 拖动桌宠：按住鼠标左键拖动桌宠，拖到屏幕边缘可停靠。",
-            "· 悬停互动：鼠标在桌宠上停留片刻，概率触发互动。",
-            "· 滚轮互动：在桌宠上滚动滚轮，请要喝奶茶，或为要打call。",
-            "· 边缘停靠：把桌宠拖到屏幕四边，她会扒着边缘探头或躲进纸箱。",
-            "· 投喂文件：拖动文件到桌宠身上，投喂桌宠（可在设置关闭）。",
-            "· 存入记忆：拖动文本到桌宠身上，将内容存入雲储存。",
-            "· 创造记忆：右键桌宠，点“创造记忆”可新增一条记忆。",
-            "· 系统托盘：系统托盘的右键提供显示/设置/退出。",
-            "· 隐藏桌宠：右键桌宠，可选择隐藏桌宠。",
-            "· 鼠标穿透：右键桌宠，可选择鼠标穿透，桌宠不再响应鼠标；在设置中关闭。",
-            "· 刷新动作：按下 F5，在电脑刷新的同时，桌宠会帮忙擦下屏幕。",
-            "· 昼夜待机：白天待机时戳戳，深夜待机时呼呼大睡。",
-            "· 放置动作：待机时间久了，桌宠有概率主动尝试互动。",
+            "功能描述",
+            "· 雲储存 - 右键桌宠, 在雲储存查看记忆/设定任务/总览DDL/右键复制",
+            "· 雲磁带 - 右键桌宠, 在雲磁带收听三雲要的歌切等 (可在设置更改来源) ",
+            "· 定时提醒 - 右键桌宠, 可设置提醒，创建要计时/要闹钟",
+            "· B站提醒 - 自动检测要的新动态与开播 (可在设置关闭) ; 中键点桌宠可主动发起查询",
+            "· 点击互动 - 左键单击/双击/连续单击桌宠, 产生不同反应",
+            "· 悬停互动 - 鼠标在桌宠上停留片刻, 概率触发特定动作",
+            "· 滚轮互动 - 在桌宠上滚动滚轮, 请要喝奶茶, 或为要应援",
+            "· 边缘停靠 - 把桌宠拖到屏幕四边, 她会藏在墙后或躲进纸箱",
+            "· 投喂文件 - 拖动文件到桌宠上释放, 投喂桌宠 (可在设置关闭) ",
+            "· 存入记忆 - 拖动文本到桌宠上释放, 将其存入雲储存",
+            "· 创造记忆 - 右键桌宠, 可创造新的记忆, 存入雲储存",
+            "· 便捷截图 - 右键桌宠选择截图, 可调出系统截图并保存到剪贴板",
+            "· 歌单跳转 - 按住Ctrl键点击桌宠, 可跳转到网易云音乐歌单『kaname』",
+            "· 系统托盘 - 右键托盘图标可弹出菜单 (显示/设置/退出) ",
+            "· 隐藏桌宠 - 右键桌宠, 可选择隐藏桌宠",
+            "· 鼠标穿透 - 右键桌宠, 可选择鼠标穿透, 桌宠不再响应鼠标; 在设置中恢复",
+            "· 刷新动作 - 按下F5键, 当电脑刷新的同时, 桌宠来帮忙擦下屏幕",
+            "· 放置动作 - 如果不理桌宠, 桌宠有概率自行尝试互动",
         ]
-        # 功能描述放入可滚动区域，避免长文本过度占用关于页空间
+        # 功能描述放入可滚动区域, 避免长文本过度占用关于页空间
         desc = BodyLabel("\n".join(desc_lines), self)
         desc.setWordWrap(True)
+        # 深色模式下滚动区有一定概率出现黑底, 强制使用浅色背景+深色文字
+        # 保证功能描述始终可读
+        desc.setStyleSheet("color: #1A1A1A; background-color: transparent;")
         desc_container = QWidget(self)
+        desc_container.setStyleSheet("background-color: #F9F9F9; border: none;")
         desc_layout = QVBoxLayout(desc_container)
         desc_layout.setContentsMargins(0, 0, 0, 0)
         desc_layout.addWidget(desc)
@@ -151,21 +155,23 @@ class AboutPage(QWidget):
         scroll.setWidget(desc_container)
         scroll.setMaximumHeight(233)
         scroll.setFrameShape(SmoothScrollArea.NoFrame)
+        scroll.viewport().setStyleSheet("background-color: #F9F9F9; border: none;")
         layout.addWidget(scroll)
 
         layout.addSpacing(8)
         layout.addWidget(
             CaptionLabel(
-                "制作人员：雲记忆（零赫兹0Hz、是v_flower捏、Rakka647、落单末格、豆苗哒诺哒、Sakulaigii）",
+                "制作雲记忆 - 零赫兹0Hz、是v_flower捏、Rakka647、落单末格、豆苗哒诺哒、Sakulaigii、春眠",
                 self,
             )
         )
         layout.addWidget(CaptionLabel("GIF版权归画师 @春也Haruya 所有", self))
+        layout.addWidget(CaptionLabel("网易云音乐歌单创建者 @雨械", self))
         layout.addStretch(1)
 
 
 class NetworkPage(QWidget):
-    """网络设置：新动态/开播提醒与雲磁带来源/缓存。"""
+    """网络设置 - 新动态/开播提醒与雲磁带来源/缓存"""
 
     DEFAULT_FAV_URL = DEFAULT_SETTINGS["cloud_tape_fav_url"]
 
@@ -196,7 +202,7 @@ class NetworkPage(QWidget):
         reminder_layout.addLayout(switch_row)
 
         self.interval_row = QHBoxLayout()
-        self.interval_row.addWidget(BodyLabel("非高峰查询间隔（分钟）", reminder_card))
+        self.interval_row.addWidget(BodyLabel("非高峰查询间隔 (分钟) ", reminder_card))
         self.interval_row.addStretch(1)
         self.interval_spin = SpinBox(reminder_card)
         self.interval_spin.setRange(1, 60)
@@ -256,7 +262,7 @@ class NetworkPage(QWidget):
         layout.addWidget(url_card)
 
         note = CaptionLabel(
-            "请确保填入的收藏夹处于公开状态（播放器无法访问私密收藏夹）", self
+            "请确保填入的收藏夹处于公开状态 (播放器无法访问私密收藏夹) ", self
         )
         note.setStyleSheet("color: #888888;")
         layout.addWidget(note)
@@ -279,12 +285,12 @@ class NetworkPage(QWidget):
         layout.addStretch(1)
 
     def _on_reminder_toggled(self):
-        """后台自动查询开关切换：保存设置并同步非高峰间隔行的可见性。"""
+        """后台自动查询开关切换 - 保存设置并同步非高峰间隔行的可见性"""
         self._save_reminder()
         on = self.reminder_switch.isChecked()
-        # 隐藏/显示整行；同时禁用输入框作为二次保护
+        # 隐藏/显示整行; 同时禁用输入框作为二次保护
         self.interval_row.setEnabled(on)
-        # 通过父控件可见性实现整行隐藏（QLayout 本身无 setVisible，操作其管理的父卡片内占位）
+        # 通过父控件可见性实现整行隐藏 (QLayout 本身无 setVisible, 操作其管理的父卡片内占位) 
         for i in range(self.interval_row.count()):
             item = self.interval_row.itemAt(i)
             if item and item.widget():
@@ -328,7 +334,7 @@ class NetworkPage(QWidget):
 
 
 class SettingsWindow(FluentWindow):
-    """设置面板：左侧竖排标签页导航。"""
+    """设置面板 - 左侧竖排标签页导航"""
 
     def __init__(self, pet):
         super().__init__()

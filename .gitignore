@@ -56,3 +56,6 @@ dist/*.exe
 build/KanamePet/
 PetSettings.json
 PetMemory.json
+
+# Issue / fix screenshots (local reference only)
+bug或fix_method截图/

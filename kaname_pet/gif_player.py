@@ -8,7 +8,9 @@ class GifPlayer(QObject):
     frame_ready = Signal(QPixmap)
     finished = Signal()
 
-    def __init__(self, path, mirrored=False, flipped=False, scale=1.0, parent=None):
+    def __init__(
+        self, path, mirrored=False, flipped=False, scale=1.0, parent=None, pingpong=False
+    ):
         super().__init__(parent)
         self._frames = []
         movie = QMovie(path)
@@ -35,6 +37,9 @@ class GifPlayer(QObject):
         self._index = 0
         self._loops_done = 0
         self._target_loops = 0  # 0 = 无限循环
+        # pingpong：循环时先正放一次再倒放一次；仅当帧数>=2时生效，避免单帧抖动
+        self._pingpong = pingpong and len(self._frames) >= 2
+        self._direction = 1
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._advance)
@@ -54,6 +59,7 @@ class GifPlayer(QObject):
         self._target_loops = loops
         self._loops_done = 0
         self._index = 0
+        self._direction = 1
         self._show_current()
 
     def show_frame(self, index):
@@ -73,13 +79,28 @@ class GifPlayer(QObject):
         self._timer.start(delay)
 
     def _advance(self):
-        self._index += 1
-        if self._index >= len(self._frames):
-            self._index = 0
-            self._loops_done += 1
-            if self._target_loops > 0 and self._loops_done >= self._target_loops:
-                self.finished.emit()
-                return
+        if self._pingpong:
+            self._index += self._direction
+            if self._index >= len(self._frames):
+                # 到达末尾，转向倒放
+                self._index = max(0, len(self._frames) - 2)
+                self._direction = -1
+            elif self._index < 0:
+                # 回到开头，转向正放，一个完整来回计一次 loop
+                self._index = min(1, len(self._frames) - 1)
+                self._direction = 1
+                self._loops_done += 1
+                if self._target_loops > 0 and self._loops_done >= self._target_loops:
+                    self.finished.emit()
+                    return
+        else:
+            self._index += 1
+            if self._index >= len(self._frames):
+                self._index = 0
+                self._loops_done += 1
+                if self._target_loops > 0 and self._loops_done >= self._target_loops:
+                    self.finished.emit()
+                    return
         self._show_current()
 
 

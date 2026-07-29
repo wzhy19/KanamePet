@@ -12,8 +12,8 @@ DYNAMIC_FILE = os.path.join(
     os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
 )
 APP_NAME = "三雲要kaname桌宠"
-APP_VERSION = "0.7.0"
-APP_DATE = "2026-07-25"
+APP_VERSION = "0.7.6"
+APP_DATE = "2026-07-29"
 
 IDLE_DAY = "IDLE_DAY"
 IDLE_NIGHT = "IDLE_NIGHT"
@@ -117,7 +117,7 @@ RARE_LINES = {
     "B/无语.gif": ("……无语了啦！", "啊这……", "人类的世界好复杂"),
     "B/比x.gif": ("禁止无视要！", "不可以做坏事哦～", "所以说，别那么容易就把要忘了！！"),
     "B/浇水.gif": ("嘿嘿 浇浇水！", "还在发呆吗？要给你浇浇水w", "你渴了吧？给你来点水哦～"),
-    "B/阴险.gif": ("在干什么呀……", "我会一直盯着你的👁\u2060👁……", "别忘了蛞蝓人可是邪恶的存在～"),
+    "B/阴险.gif": ("在干什么呀……", "我会一直盯着你的👁️\u2060👁️……", "别忘了蛞蝓人可是邪恶的存在～"),
     "dlc/可恶.gif": ("可恶！不准你背叛要！", "感觉你有点受欢迎了… 你朋友太多了啊… 要觉得你有要就足够了…", "（特别特别凶，咬一口也是特别特别疼）"),
 }
 
@@ -194,3 +194,10 @@ WALL_EDGES = {
 # 10 秒时间窗口内累计互动次数对应的反应（>=4 次都是生气）
 CLICK_REACTIONS = {1: "touch", 2: "shock", 3: "panic", 4: "angry"}
 
+# 快捷入口：截图 / Ctrl+左键打开网易云歌单网页版
+SCREENCLIP_URI = "ms-screenclip:"
+SNIPPING_TOOL_PATH = r"C:\Windows\System32\SnippingTool.exe"
+NETEASE_PLAYLIST_URL = (
+    "https://music.163.com/playlist?id=17960262465"
+    "&uct2=U2FsdGVkX1/es2HhJ9IR1/JlPBIeZcteNP2qfmKUik8="
+)

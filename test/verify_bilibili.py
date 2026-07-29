@@ -1,14 +1,14 @@
 import sys, os, json
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from main import BilibiliAPIClient as BilibiliClient
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from kaname_pet.bilibili import BilibiliAPIClient as BilibiliClient
 
-client = BilibiliClient()
+client = BilibiliClient(route="edge")
 print("Edge 无头浏览器可用:", client.ready)
 
 output = {"browser_ready": client.ready}
 
-# 1. 走完整逻辑（优先 requests/WBI，回退无头浏览器）
+# 1. 走默认 Edge 无头浏览器方案（完整逻辑）
 result = client.fetch_latest_dynamic()
 print("\n[fetch_latest_dynamic] 结果:", result)
 if result:

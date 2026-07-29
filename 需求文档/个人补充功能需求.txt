@@ -1,0 +1,40 @@
+制定日期：2026年7月29日
+
+1. 轻量级截图功能
+
+触发方式：快速右键双击桌宠本体
+
+原则：不自己写截图工具，而是调用win10/11自带截图功能（就是平常我们按Win+Shift+S组合键会弹出的，截图后自动存到系统剪贴板）。快速右键双击时仅调出这个功能，勿弹出右键菜单。
+
+实现路径：
+优先尝试使用 os.startfile() 调用URI，例如
+import os
+def trigger_screenshot():
+    os.startfile("ms-screenclip:")
+这行代码会直接启动与 Win + Shift + S 完全相同的截图覆盖层
+如果上述不行，还可以尝试使用 subprocess 调用可执行文件，例如
+import subprocess
+def trigger_screenshot():
+    subprocess.call([r'C:\Windows\System32\SnippingTool.exe', '/clip'])
+/clip 参数会指示截图工具在截图后直接将图像保存到剪贴板，这与快捷键的行为一致。
+如果上面的还是不行，你可以使用一些优秀的第三方库来实现，比如 keyboard 或 pynput。
+使用 keyboard 库的示例代码：
+import keyboard
+import time
+def trigger_screenshot():
+    # 模拟按下并释放组合键 Win + Shift + S
+    keyboard.press_and_release('windows+shift+s')
+# 在你的右键快速双击事件中调用此函数
+
+2. 跳转打开网易云歌单功能
+
+触发方式：用户按住Ctrl，然后左键单击桌宠本体
+
+原则：假定用户电脑上一律安装了网易云音乐客户端；需要跳转网易云客户端并打开到这个具体的歌单：
+https://music.163.com/playlist?id=17960262465&uct2=U2FsdGVkX1/es2HhJ9IR1/JlPBIeZcteNP2qfmKUik8=
+URL中 id= 后面的数字就是歌单ID
+
+实现路径：
+使用网易云音乐的URL Scheme（orpheus://协议）直接唤起客户端。使用 orpheus://playlist/歌单ID 这个链接，Python可以通过 os.startfile() 或 subprocess 模块在Windows中打开它，系统会自动唤起网易云音乐客户端并跳转到指定歌单。
+
+以上补充功能在实现时，都要遵循最小改动原则，且确保不要影响现有功能。

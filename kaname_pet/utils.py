@@ -4,8 +4,10 @@
 import faulthandler
 import json
 import os
+import subprocess
 import sys
 import traceback
+import webbrowser
 from datetime import datetime
 
 from PySide6.QtCore import Qt
@@ -157,6 +159,31 @@ def save_settings(settings):
         return False
 
 
+def set_win_topmost(hwnd, topmost=True):
+    """使用 Windows SetWindowPos 强制置顶/取消置顶，作为 Qt WindowStaysOnTopHint 的兜底。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        HWND_TOPMOST = -1
+        HWND_NOTOPMOST = -2
+        SWP_NOSIZE = 0x0001
+        SWP_NOMOVE = 0x0002
+        ctypes.windll.user32.SetWindowPos(
+            hwnd,
+            HWND_TOPMOST if topmost else HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        )
+        return True
+    except Exception:
+        return False
+
+
 def _autostart_command():
     """开机启动命令行：打包后指向 exe，开发时指向 pythonw + 脚本。"""
     if getattr(sys, "frozen", False):
@@ -201,3 +228,39 @@ def set_auto_start(enabled):
 def is_night():
     hour = datetime.now().hour
     return hour >= 23 or hour < 7
+
+
+def trigger_screenshot():
+    """快速调用 Windows 截图工具（Win+Shift+S 行为），失败后按序回退。"""
+    try:
+        os.startfile(cst.SCREENCLIP_URI)
+        return True
+    except Exception:
+        pass
+    try:
+        subprocess.Popen([cst.SNIPPING_TOOL_PATH, "/clip"], shell=False)
+        return True
+    except Exception:
+        pass
+    try:
+        # 兜底：用 pynput 模拟 Win+Shift+S
+        from pynput.keyboard import Controller, Key
+
+        controller = Controller()
+        with controller.pressed(Key.cmd, Key.shift):
+            controller.press("s")
+            controller.release("s")
+        return True
+    except Exception:
+        _log_error(traceback.format_exc())
+        return False
+
+
+def open_netease_playlist():
+    """使用浏览器打开 kaname 歌单网页版。"""
+    try:
+        webbrowser.open(cst.NETEASE_PLAYLIST_URL)
+        return True
+    except Exception:
+        _log_error(traceback.format_exc())
+        return False
