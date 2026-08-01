@@ -4,11 +4,20 @@
 import sys
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QDate, Qt, QTimer
+from PySide6.QtCore import (
+    QDate,
+    QPoint,
+    QPropertyAnimation,
+    QEasingCurve,
+    Qt,
+    QTimer,
+)
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QStackedWidget,
+    QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
@@ -20,10 +29,11 @@ from qfluentwidgets import (
     MessageBoxBase,
     RadioButton,
     SpinBox,
+    StrongBodyLabel,
 )
 
-from .constants import BUBBLE_SHOW_MS
-from .utils import parse_deadline
+from .constants import BUBBLE_SHOW_MS, RAISE_PANEL_COLOR
+from .utils import parse_deadline, resource_path
 
 class BubbleWidget(QWidget):
     def __init__(self, pet, on_top=True):
@@ -299,3 +309,378 @@ def _apply_material(widget):
     except Exception:
         pass
 
+
+
+# ---------------------------------------------------------------------------
+# 数值变化短暂浮现：+/- 数值文字，向上飘动并淡出。
+# ---------------------------------------------------------------------------
+class FloatingTextWidget(QWidget):
+    """在桌宠附近显示如 '+3 友情' 的浮层，向上淡出后自删。"""
+
+    LABEL_NAMES = {
+        "stamina": "体力",
+        "satiety": "饱腹度",
+        "friendship": "友情",
+        "exp": "经验",
+    }
+
+    def __init__(self, pet, changes, on_top=True, stack_index=0):
+        super().__init__(None)
+        self._pet = pet
+        self._stack_index = stack_index
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        if on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+
+        texts = []
+        for key, label in self.LABEL_NAMES.items():
+            if key in changes:
+                delta = changes[key]
+                sign = "+" if delta > 0 else ""
+                if abs(delta - round(delta)) < 1e-9:
+                    num = str(int(round(delta)))
+                else:
+                    # 小数收益（如友情 +0.05）按实际值显示，去掉多余的 0
+                    num = ("%.2f" % delta).rstrip("0").rstrip(".")
+                texts.append("{}{} {}".format(sign, num, label))
+        if not texts:
+            texts.append("……")
+
+        self.label = QLabel("\n".join(texts), self)
+        self.label.setStyleSheet(
+            "QLabel {"
+            " background-color: rgba(246, 246, 248, 168);"
+            " border: 1px solid #96b5dd;"
+            " border-radius: 8px;"
+            " padding: 4px 10px;"
+            " color: #4a6a99;"
+            " font-size: 10px;"
+            " font-weight: bold;"
+            " }"
+        )
+        self.label.adjustSize()
+        self.resize(self.label.size())
+
+        self._place_near_pet()
+        self.show()
+        self.raise_()
+        self._start_float()
+
+    def _place_near_pet(self):
+        if not self._pet or not self._pet.isVisible():
+            return
+        geo = self._pet.frameGeometry()
+        x = geo.center().x() - self.width() // 2
+        y = geo.top() - self.height() + 6 - self._stack_index * 33
+        self.move(x, y)
+
+    def _start_float(self):
+        start = self.pos()
+        end = start - QPoint(0, 40)
+        self._anim = QPropertyAnimation(self, b"pos", self)
+        self._anim.setDuration(1500)
+        self._anim.setStartValue(start)
+        self._anim.setEndValue(end)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._anim.start()
+        QTimer.singleShot(1500, self.deleteLater)
+
+
+# ---------------------------------------------------------------------------
+# 养成面板：Alt + 左键打开，半透明气泡，显示四根进度条与等级。
+# ---------------------------------------------------------------------------
+class RoundedProgressBar(QWidget):
+    """两端圆角的进度条，替代 QProgressBar 避免右端被截成方形。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._value = 0
+        self.setFixedHeight(8)
+        self.setMinimumWidth(40)
+
+    def setValue(self, value):
+        value = max(0, min(100, int(value)))
+        if value != self._value:
+            self._value = value
+            self.update()
+
+    def value(self):
+        return self._value
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        r = self.height() / 2.0
+        rect = self.rect()
+        # 背景槽
+        painter.setBrush(QColor(255, 255, 255, 120))
+        painter.drawRoundedRect(rect, r, r)
+        # 填充条：保证宽度至少为高度，短进度也能画出完整圆角
+        if self._value > 0:
+            fill_w = max(self.height(), int(rect.width() * self._value / 100.0))
+            fill_rect = rect.adjusted(0, 0, fill_w - rect.width(), 0)
+            painter.setBrush(QColor("#ffffff"))
+            painter.drawRoundedRect(fill_rect, r, r)
+        painter.end()
+
+
+class RaisePanel(QWidget):
+    """半透明养成数据面板，不自动关闭，再次 Alt+左键切换。"""
+
+    def __init__(self, pet, on_top=True):
+        super().__init__(None)
+        self._pet = pet
+        flags = Qt.FramelessWindowHint | Qt.Tool | Qt.WindowTransparentForInput
+        if on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+        self.setStyleSheet(
+            "QLabel { color: #ffffff; background-color: transparent; }"
+        )
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(8)
+
+        self.level_label = StrongBodyLabel(self)
+        self.level_label.setStyleSheet("color: #ffffff; background-color: transparent;")
+        root.addWidget(self.level_label)
+
+        # 每行布局：名称（等宽） | 进度条（拉伸） | 数值（等宽，位于条右侧）
+        # 名称列与数值列统一宽度，保证四根条长度一致。
+        self.bars = {}
+        self.value_labels = {}
+        row_labels = []
+        row_values = []
+        for key, label in (
+            ("stamina", "体力"),
+            ("satiety", "饱腹度"),
+            ("friendship", "友情"),
+            ("exp", "经验"),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            lbl = BodyLabel("{}：".format(label), self)
+            lbl.setStyleSheet("color: #ffffff; background-color: transparent;")
+            row.addWidget(lbl)
+            row_labels.append(lbl)
+            bar = RoundedProgressBar(self)
+            self.bars[key] = bar
+            row.addWidget(bar, 1)
+            val = BodyLabel(self)
+            val.setStyleSheet("color: #ffffff; background-color: transparent;")
+            val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.value_labels[key] = val
+            row.addWidget(val)
+            row_values.append(val)
+            root.addLayout(row)
+
+        name_w = max(l.sizeHint().width() for l in row_labels)
+        for l in row_labels:
+            l.setFixedWidth(name_w)
+        # 数值列按最宽内容预留：友情满级显示 "333/333"
+        val_w = row_values[0].fontMetrics().horizontalAdvance("333/333") + 8
+        for v in row_values:
+            v.setFixedWidth(val_w)
+
+        # 特殊台词解锁：9 个音符表示友情阶段解锁进度，已解锁白色、未解锁灰色
+        note_row = QHBoxLayout()
+        note_row.setSpacing(4)
+        note_row.addStretch(1)
+        self.note_labels = []
+        for _ in range(9):
+            note = QLabel("♪", self)
+            note.setAlignment(Qt.AlignCenter)
+            note.setStyleSheet(
+                "color: #888888; background-color: transparent; font-size: 14px;"
+            )
+            self.note_labels.append(note)
+            note_row.addWidget(note)
+        note_row.addStretch(1)
+        root.addLayout(note_row)
+
+        # 说明文字：让用户知道这行音符的含义
+        self.bond_label = BodyLabel("特殊台词解锁 0/9", self)
+        self.bond_label.setAlignment(Qt.AlignCenter)
+        self.bond_label.setStyleSheet(
+            "color: #ffffff; background-color: transparent; font-size: 11px;"
+        )
+        root.addWidget(self.bond_label)
+
+        # 面板宽度 = 边距 + 名称列 + 间距 + 进度条最小宽度 + 间距 + 数值列
+        panel_w = 14 + 14 + name_w + 6 + 60 + 6 + val_w
+        self.setFixedWidth(max(260, panel_w))
+        self.hide()
+
+    def refresh(self, data):
+        """data: dict 由 RaiseSystem.get_panel_data() 提供。"""
+        self.level_label.setText("等级：Lv.{}".format(data["level"]))
+        for key, max_key in (
+            ("stamina", "max_stamina"),
+            ("satiety", "max_satiety"),
+            ("friendship", "max_friendship"),
+            ("exp", "exp_to_next"),
+        ):
+            if key == "exp":
+                # 经验条显示：当前等级内已获得经验 / 当前等级升级所需经验
+                current = data["exp"]
+                next_exp = self._next_exp(data["level"])
+                if data["level"] <= 0:
+                    level_threshold = 0.0
+                else:
+                    level_threshold = self._next_exp(data["level"] - 1)
+                in_level = max(0.0, current - level_threshold)
+                level_up_need = max(1.0, next_exp - level_threshold)
+                pct = min(100, int(in_level / level_up_need * 100))
+                self.bars[key].setValue(pct)
+                self.value_labels[key].setText(
+                    "{}/{}".format(int(in_level), int(level_up_need))
+                )
+            else:
+                current = data[key]
+                maximum = data[max_key]
+                pct = min(100, int(current / maximum * 100)) if maximum > 0 else 0
+                self.bars[key].setValue(pct)
+                self.value_labels[key].setText(
+                    "{}/{}".format(int(current), int(maximum))
+                )
+        # 更新音符颜色与说明文字
+        unlocked = data.get("unlocked_count", 0)
+        for i, note in enumerate(self.note_labels):
+            color = "#ffffff" if i < unlocked else "#888888"
+            note.setStyleSheet(
+                "color: {}; background-color: transparent; font-size: 14px;".format(color)
+            )
+        self.bond_label.setText("特殊台词解锁 {}/9".format(unlocked))
+
+        self.adjustSize()
+        self._place_near_pet()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor(RAISE_PANEL_COLOR)
+        color.setAlpha(200)
+        painter.setBrush(color)
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(self.rect(), 16, 16)
+        super().paintEvent(event)
+
+    @staticmethod
+    def _next_exp(level):
+        """估算下一级所需经验（sin 曲线 round 阈值反推）。"""
+        if level >= 333:
+            return 0
+        import math
+
+        from . import constants as cst
+
+        # round(333 * sin(exp / MAX * π / 2)) == level + 1
+        # 阈值取 333 * sin(...) >= level + 0.5
+        ratio = (level + 0.5) / 333.0
+        # ratio 在 level=332 时略小于 1，asin 仍有限
+        return cst.RAISE_MAX_EXP * (2.0 / math.pi) * math.asin(ratio)
+
+    def _place_near_pet(self):
+        if not self._pet or not self._pet.isVisible():
+            return
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.screenAt(self._pet.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        geo = self._pet.frameGeometry()
+        gap = 10
+        # 面板只放桌宠左侧或右侧：优先右侧，空间不足则放左侧
+        x = geo.right() + gap
+        if x + self.width() > avail.right():
+            x = geo.left() - self.width() - gap
+        x = max(avail.left(), min(x, avail.right() - self.width()))
+        # 垂直方向与桌宠居中对齐，并钳制在屏幕工作区内
+        y = geo.center().y() - self.height() // 2
+        y = max(avail.top(), min(y, avail.bottom() - self.height()))
+        self.move(x, y)
+
+    def show(self):
+        self._place_near_pet()
+        super().show()
+        self.raise_()
+
+
+# ---------------------------------------------------------------------------
+# 答谢食物掉落动画：小图片从上方受重力加速落下，落地衰减反弹，停稳后消失。
+# ---------------------------------------------------------------------------
+class FoodFallWidget(QWidget):
+    """显示一张食物图片从屏幕上方受重力掉落到桌宠头顶的动画。"""
+
+    # 掉落物理参数：重力加速度（px/s²）、反弹能量保留比、停稳速度阈值（px/s）
+    _GRAVITY = 520.0
+    _BOUNCE = 0.42
+    _SETTLE_V = 40.0
+
+    def __init__(self, pet, pic_path, on_top=True):
+        super().__init__(None)
+        self._pet = pet
+        flags = Qt.FramelessWindowHint | Qt.Tool | Qt.NoDropShadowWindowHint
+        if on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+        label = QLabel(self)
+        label.setStyleSheet("background: transparent;")
+        pix = QPixmap(resource_path(pic_path))
+        if not pix.isNull():
+            pix = pix.scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        label.setPixmap(pix)
+        label.resize(pix.size())
+        self.resize(pix.size())
+
+        self._x, self._floor_y, start_y = self._calc_positions()
+        self._vy = 0.0
+        self._y = float(start_y)
+        self.move(self._x, start_y)
+        self.show()
+
+        self._timer = QTimer(self, interval=16)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def _calc_positions(self):
+        from PySide6.QtGui import QGuiApplication
+        screen = QGuiApplication.screenAt(self._pet.frameGeometry().center()) if (self._pet and self._pet.isVisible()) else QGuiApplication.primaryScreen()
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        if self._pet and self._pet.isVisible():
+            geo = self._pet.frameGeometry()
+            x = geo.center().x() - self.width() // 2
+            y = geo.top() - self.height() // 2
+        else:
+            x = avail.center().x()
+            y = avail.center().y()
+        start_y = max(avail.top() + 10, y - 260)
+        return x, y, start_y
+
+    def _tick(self):
+        dt = self._timer.interval() / 1000.0
+        self._vy += self._GRAVITY * dt
+        self._y += self._vy * dt
+        if self._y >= self._floor_y:
+            self._y = float(self._floor_y)
+            if self._vy < self._SETTLE_V:
+                self.move(self._x, self._floor_y)
+                self.deleteLater()
+                return
+            self._vy = -self._vy * self._BOUNCE
+        self.move(self._x, int(self._y))
+
+
+# 避免空行导致文件解析异常

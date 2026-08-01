@@ -72,12 +72,16 @@ from .constants import (
     WALL_EDGES,
 )
 from .gif_player import GifPlayer
+from .raise_system import RaiseSystem
 from .settings_window import SettingsWindow
 from .todo_window import TodoWindow
 from .ui_common import (
     BubbleWidget,
     CountdownWidget,
+    FloatingTextWidget,
+    FoodFallWidget,
     MemoryDialog,
+    RaisePanel,
     ReminderDialog,
 )
 from .utils import (
@@ -174,6 +178,17 @@ class PetWindow(QWidget):
         self._last_ddl_remind = None
         self._alert_dialog = None
 
+        # 养成系统
+        self.raise_system = RaiseSystem(self)
+        self._raise_panel = RaisePanel(self, on_top=on_top)
+        self._raise_panel.setVisible(False)
+        self.raise_system.values_changed.connect(self._on_raise_values_changed)
+        self.raise_system.friendship_milestone.connect(self._on_raise_milestone)
+        self.raise_system.food_falling.connect(self._on_food_falling)
+        self._active_floats = []  # 保持数值浮层/答谢食物的 Python 引用
+        self._last_float_time = 0.0
+        self._float_burst_index = 0
+
         # B站动态/直播提醒：由 main() 注入并启动后台线程
         self._monitor = None
 
@@ -232,6 +247,12 @@ class PetWindow(QWidget):
         if self._monitor is not None:
             self._monitor.manual_check_dynamic()
         self._play_action("want")
+        if self.raise_system.is_enabled():
+            changes = self.raise_system.apply_interaction("bilibili_manual")
+            if changes:
+                self._show_floating_text(changes)
+                if self._raise_panel.isVisible():
+                    self._raise_panel.refresh(self.raise_system.get_panel_data())
 
     # ------------------------------------------------------------- 状态机
     def _enter_idle(self):
@@ -244,7 +265,39 @@ class PetWindow(QWidget):
     def _play_action(self, key, mirrored=False, state=ACTION):
         self.state = state
         self._play(ACTION_GIFS[key], loops=3, mirrored=mirrored)
+        # 养成系统：根据动作键自动结算互动数值
+        if self.raise_system.is_enabled() and key in cst.INTERACTION_REWARDS:
+            low_immune = cst.INTERACTION_REWARDS[key].get("low_stamina_immune", False)
+            changes = self.raise_system.apply_interaction(key, low_stamina_immune=low_immune)
+            if changes:
+                self._show_floating_text(changes)
+                if self._raise_panel.isVisible():
+                    self._raise_panel.refresh(self.raise_system.get_panel_data())
         self._show_action_line(key)
+
+    def _show_floating_text(self, changes):
+        """在桌宠上短暂浮现数值变化。"""
+        if not changes:
+            return
+        now = time.time()
+        # 0.8 秒内连续出现视为同一 burst，向上错开；超过则复位到初始位置
+        if now - self._last_float_time > 0.8:
+            self._float_burst_index = 0
+        else:
+            self._float_burst_index += 1
+        self._last_float_time = now
+        widget = FloatingTextWidget(
+            self, changes,
+            on_top=self.settings.get("always_on_top", True),
+            stack_index=self._float_burst_index,
+        )
+        self._active_floats.append(widget)
+        widget.destroyed.connect(lambda obj=widget: self._purge_float(obj))
+        widget.show()
+
+    def _purge_float(self, widget):
+        if widget in self._active_floats:
+            self._active_floats.remove(widget)
 
     def _show_action_line(self, key):
         """触发动作时显示一句要口吻的台词（有配文案的动作才有）。"""
@@ -256,12 +309,38 @@ class PetWindow(QWidget):
         lines = ACTION_LINES.get(key)
         if lines is None:
             lines = RARE_LINES.get(key)
+        if not lines:
+            return
+
+        # 养成系统开启时，低饱腹/低体力概率替换为临时提示文案
+        if self.raise_system.is_enabled() and key not in ("shout", "want"):
+            if self.raise_system.is_hungry() and random.random() < 0.5:
+                self._bubble.show_text(self.raise_system.format_line(
+                    self.raise_system.random_hungry_line()))
+                return
+            if self.raise_system.is_low_stamina() and random.random() < 0.5:
+                self._bubble.show_text(self.raise_system.format_line(
+                    self.raise_system.random_tired_line()))
+                return
+            # 已解锁友情台阶台词随机复现（20% 概率替换动作文案）
+            if random.random() < 0.2:
+                line = self.raise_system.random_unlocked_friendship_line()
+                if line:
+                    self._bubble.show_text(line)
+                    return
+
         if lines and self.isVisible():
             self._bubble.show_text(random.choice(lines))
 
     def play_celebration(self):
         """完成任务等值得庆祝的时刻：播放“点赞.gif”。"""
         self._play_action("praise")
+        if self.raise_system.is_enabled():
+            changes = self.raise_system.apply_interaction("complete_task")
+            if changes:
+                self._show_floating_text(changes)
+                if self._raise_panel.isVisible():
+                    self._raise_panel.refresh(self.raise_system.get_panel_data())
 
     def _play(self, rel_path, loops, mirrored=False, flipped=False, pingpong=False):
         self._idle_timer.stop()
@@ -329,6 +408,9 @@ class PetWindow(QWidget):
             self._play_want()
             return
         if event.button() == Qt.LeftButton:
+            if event.modifiers() & Qt.AltModifier:
+                self._toggle_raise_panel()
+                return
             if event.modifiers() & Qt.ControlModifier:
                 self._ctrl_click_pressed = True
                 self._press_pos = event.globalPosition().toPoint()
@@ -340,6 +422,17 @@ class PetWindow(QWidget):
             self._dragged = False
         if event.button() == Qt.RightButton:
             pass  # 由 contextMenuEvent 弹出右键菜单
+
+    def _toggle_raise_panel(self):
+        """Alt + 左键：切换养成数据面板（养成系统关闭时不响应）。"""
+        if not self.raise_system.is_enabled():
+            self._raise_panel.hide()
+            return
+        if self._raise_panel.isVisible():
+            self._raise_panel.hide()
+            return
+        self._raise_panel.refresh(self.raise_system.get_panel_data())
+        self._raise_panel.show()
 
     def mouseMoveEvent(self, event):
         if self._drag_offset is None or not (event.buttons() & Qt.LeftButton):
@@ -403,7 +496,10 @@ class PetWindow(QWidget):
         self._click_timer.stop()
         self._suppress_click = True
         if self._click_count == 0:
-            # 计数器为 0 时的孤立双击：直接触发“变态”，但不计数
+            # 计数器为 0 时的双击：直接触发“变态”，并定位到计数 2，
+            # 使后续连点能正常进入“慌/生气”，避免反复卡在同一级
+            self._click_count = 2
+            self._interaction_timer.start(CLICK_WINDOW_MS)
             self._play_action("shock")
             return
         self._register_interaction()
@@ -560,6 +656,9 @@ class PetWindow(QWidget):
                 y = geo.top() - w.height() - 8
             w.move(x, y)
 
+        if self._raise_panel.isVisible():
+            self._raise_panel.refresh(self.raise_system.get_panel_data())
+
     def moveEvent(self, event):
         super().moveEvent(event)
         self.place_overlays()
@@ -568,6 +667,8 @@ class PetWindow(QWidget):
         super().showEvent(event)
         if self._countdown_end is not None:
             self._countdown_widget.show()
+        if self._raise_panel.isVisible():
+            self._raise_panel.show()
         # 始终置顶开启时，窗口每次显示都用 Windows API 再置顶一次兜底
         if self.settings.get("always_on_top", True) and sys.platform == "win32":
             set_win_topmost(int(self.winId()), True)
@@ -576,6 +677,7 @@ class PetWindow(QWidget):
     def hideEvent(self, event):
         self._bubble.hide()
         self._countdown_widget.hide()
+        self._raise_panel.hide()
         super().hideEvent(event)
 
     # ------------------------------------------------------------- 任务与提醒
@@ -742,6 +844,12 @@ class PetWindow(QWidget):
                     self.memories.pop()
                     self.memories_changed()
                 self._play_action("yes" if saved else "question")
+                if saved and self.raise_system.is_enabled():
+                    changes = self.raise_system.apply_interaction("text_drop")
+                    if changes:
+                        self._show_floating_text(changes)
+                        if self._raise_panel.isVisible():
+                            self._raise_panel.refresh(self.raise_system.get_panel_data())
             else:
                 self._play_action("question")
         event.acceptProposedAction()
@@ -883,6 +991,12 @@ class PetWindow(QWidget):
             self._add_memory(dlg.text())
             self.memories_changed()
             self._play_action("yes")
+            if self.raise_system.is_enabled():
+                changes = self.raise_system.apply_interaction("create_memory")
+                if changes:
+                    self._show_floating_text(changes)
+                    if self._raise_panel.isVisible():
+                        self._raise_panel.refresh(self.raise_system.get_panel_data())
         dlg.deleteLater()
         self._reset_idle_timer()
 
@@ -942,6 +1056,12 @@ class PetWindow(QWidget):
             self._countdown_timer.start(COUNTDOWN_TICK_MS)
             self._countdown_tick()
             self._play_action("tongue")
+            if self.raise_system.is_enabled():
+                changes = self.raise_system.food_reward()
+                if changes:
+                    self._show_floating_text(changes)
+                    if self._raise_panel.isVisible():
+                        self._raise_panel.refresh(self.raise_system.get_panel_data())
         dlg.deleteLater()
         self._reset_idle_timer()
 
@@ -1001,7 +1121,7 @@ class PetWindow(QWidget):
         on = bool(on)
         self.settings["always_on_top"] = on
         save_settings(self.settings)
-        for w in (self, self._bubble, self._countdown_widget):
+        for w in (self, self._bubble, self._countdown_widget, self._raise_panel):
             flags = w.windowFlags()
             if on:
                 flags |= Qt.WindowStaysOnTopHint
@@ -1068,8 +1188,26 @@ class PetWindow(QWidget):
             sw.setChecked(on)
             sw.blockSignals(False)
 
+    def _on_raise_values_changed(self, changes):
+        """养成数值变化时刷新面板（浮层由触发点创建）。"""
+        if self._raise_panel.isVisible():
+            self._raise_panel.refresh(self.raise_system.get_panel_data())
+
+    def _on_raise_milestone(self, index, line):
+        """友情台阶解锁：显示新解锁台词。"""
+        self._bubble.show_text(line, ms=5000)
+        if self._raise_panel.isVisible():
+            self._raise_panel.refresh(self.raise_system.get_panel_data())
+
+    def _on_food_falling(self, pic_path):
+        """答谢食物掉落动画。"""
+        widget = FoodFallWidget(self, pic_path, on_top=self.settings.get("always_on_top", True))
+        self._active_floats.append(widget)
+        widget.destroyed.connect(lambda obj=widget: self._purge_float(obj))
+        widget.show()
+
     def show_settings(self):
-        """打开设置面板（通用 / 关于）。"""
+        """打开设置面板（通用 / 网络 / 养成 / 关于）。"""
         if self._settings_window is None:
             self._settings_window = SettingsWindow(self)
         self._settings_window.show()

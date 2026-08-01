@@ -12,8 +12,8 @@ DYNAMIC_FILE = os.path.join(
     os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
 )
 APP_NAME = "三雲要kaname桌宠"
-APP_VERSION = "0.7.6"
-APP_DATE = "2026-07-29"
+APP_VERSION = "0.8.3"
+APP_DATE = "2026-08-02"
 
 IDLE_DAY = "IDLE_DAY"
 IDLE_NIGHT = "IDLE_NIGHT"
@@ -58,6 +58,96 @@ DEFAULT_SETTINGS = {
     "cloud_tape_fav_url": "https://space.bilibili.com/18872141/lists/6942902?type=season",
     "cloud_tape_cache_limit": 5,
 }
+
+# 养成系统持久化文件
+RAISE_FILE = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetRaise.json"
+)
+DEFAULT_RAISE_SETTINGS = {
+    "enabled": True,
+    "nickname": "人类前辈",
+    "tick_rate": "medium",  # slow / medium / fast
+}
+
+# 养成系统 tick 节奏：毫秒、低饱腹时体力衰减、高饱腹时恢复系数
+# 饱腹度按余弦前 1/4 周期衰减：satiety = 30 × cos(elapsed / SATIETY_EMPTY_TIME × π / 2)
+# 前期慢降、后期快降；满仓到归零统一为 SATIETY_EMPTY_TIME（3 小时），三档真实时间重合。
+# 体力衰减/恢复仍随档位有不同真实流速（设计意图）。
+# 体力衰减标定（仿真核对，见 test/sim_raise.py）：体力上限固定 60。
+# 适中档饥饿时约 8 小时见底——隔夜必然饿到体力归零（睡眠时段无妨，早起喂饭即复活），
+# 但白天错过一餐不会瘫痪；缓慢档约 15 小时（隔夜只见底大半），极速档约 24 分钟（速通手感）。
+SATIETY_EMPTY_TIME_S = 3 * 3600  # 饱腹度从 30 降到 0 的时长（秒）
+RAISE_TICK_RATES = {
+    "slow": {"ms": 3 * 60 * 1000, "stamina_decay": 0.2, "recovery_ratio": 0.05},
+    "medium": {"ms": 30 * 1000, "stamina_decay": 0.06, "recovery_ratio": 0.05},
+    "fast": {"ms": 3 * 1000, "stamina_decay": 0.125, "recovery_ratio": 0.05},
+}
+
+# 等级曲线：Lv.N = round(333 × sin(exp / RAISE_MAX_EXP × π / 2))
+# 取 sin 前 1/4 周期，exp = RAISE_MAX_EXP 时达到 Lv.333（满级）。
+RAISE_MAX_EXP = 10000.0
+
+# 每次升级自动恢复的体力（为上限的 1/6，既作为奖励又不会完全重置资源压力）
+RAISE_LEVEL_UP_STAMINA_RECOVER = 10.0
+
+# 互动与养成数值映射：stamina/体力, satiety/饱腹, friendship/友情, exp/经验
+# 友情收益标定（仿真核对，见 test/sim_raise.py 场景 3）：活跃玩家每天友情进账略高于上限
+# 日扩张量——升级扩上限后友情约 1~2 天追平（前期可见差距），中后期贴合；
+# 台阶解锁由等级门槛驱动，台阶 9 与满级同日达成。
+INTERACTION_REWARDS = {
+    # 单击 / 连击
+    "touch": {"stamina": -2, "satiety": 0, "friendship": 0.3, "exp": 3},
+    "shock": {"stamina": -3, "satiety": 0, "friendship": 0.2, "exp": 2},
+    "panic": {"stamina": -3, "satiety": 0, "friendship": 0.1, "exp": 1},
+    "angry": {"stamina": -3, "satiety": 0, "friendship": -0.2, "exp": 1},
+    # 菜单 / 直接互动
+    "menu_drink": {"stamina": 0, "satiety": 5, "friendship": 0.1, "exp": 1, "low_stamina_immune": True},
+    "menu_stick": {"stamina": -4, "satiety": 0, "friendship": 0.6, "exp": 5},
+    "menu_like": {"stamina": -4, "satiety": 0, "friendship": 0.6, "exp": 5},
+    "menu_call": {"stamina": -6, "satiety": 0, "friendship": 0.5, "exp": 6},
+    # 拖放 / 记忆
+    "eat": {"stamina": 0, "satiety": 5, "friendship": 0.1, "exp": 2, "low_stamina_immune": True},
+    "create_memory": {"stamina": -3, "satiety": 0, "friendship": 0.3, "exp": 3},
+    "text_drop": {"stamina": -3, "satiety": 0, "friendship": 0.3, "exp": 3},
+    # 任务 / 提醒 / 其他
+    "complete_task": {"stamina": -1, "satiety": 0, "friendship": 0.2, "exp": 4},
+    "clean": {"stamina": -3, "satiety": 0, "friendship": 0.1, "exp": 2},
+    "bilibili_manual": {"stamina": -6, "satiety": 0, "friendship": 0.6, "exp": 2},
+    "food_reward": {"stamina": 0, "satiety": 10, "friendship": 0.1, "exp": 3, "low_stamina_immune": True},
+}
+
+# 低饱腹度时的临时动作文案（仅在养成系统开启时随机替换）
+HUNGRY_LINES = (
+    "呜……{nickname}，要肚子饿了……",
+    "有点想吃东西了……对了，{nickname}今天吃了啥？",
+    "（肚子咕噜噜）{nickname}，给要投喂点吃的吧！",
+    "饿了啦！{nickname}，带要去吃好吃的！",
+    "再不吃东西，要就得回去冬眠了……{nickname}舍得让我走嘛？！",
+)
+
+# 低体力时的临时动作文案（仅在养成系统开启时随机替换）
+TIRED_LINES = (
+    "{nickname}……要现在好累哦……",
+    "呜，没力气陪你闹了……让要歇一下……",
+    "现在要的电量不足了……{nickname}晚安！（缩）",
+    "{nickname}，别再折腾要了啦……",
+    "好累……要快变成一滩蛞蝓了……",
+)
+
+# 友情台阶解锁台词：每 37 友情解锁 2 句，共 9 级，最多 18 句；含 {nickname} 占位
+FRIENDSHIP_LINES = (
+    ("{nickname}……要已经记住你了！", "{nickname}，今天也来和要一起玩吗？"),
+    ("{nickname}，谢谢你的陪伴…", "{nickname}，谢谢你愿意投喂要；；"),
+    ("要也想和{nickname}玩游戏！", "要吃到好吃的也想分一点给{nickname}！"),
+    ("{nickname}知道嘛？神秘生物其实不是真正的蛞蝓！", "{nickname}知道嘛？谜之蛞蝓并不是从外星来的！"),
+    ("{nickname}，为什么晚上偷偷煮面吃！也不让要知道！！", "哼哼……看来下个夺舍的目标对象，就是{nickname}了……"),
+    ("梦到了不好的事情！梦里大家离我而去……{nickname}也会离开吗；；", "梦见所有人都被外星人抓走…{nickname}也是…好可怕；；"),
+    ("{nickname}，立刻带要出去吃牛肉面！牛肉饭也可以！！", "{nickname}，要现在命令你，监督本蛞蝓练歌！"),
+    ("{nickname}，在要看不到你的时候，你会在想要的事情么…", "谢谢{nickname}！！要，好开心…"),
+    ("{nickname}，约好了，一直陪着要，一起加油生活吧！", "能参与{nickname}的生活感觉很好 可能是邪恶蛞蝓的侵略性"),
+)
+
+RAISE_PANEL_COLOR = "#96b5dd"
 
 # 便签条配色：只取现实中常见便利贴的颜色（黄/粉/橙/绿/蓝/紫）
 NOTE_COLORS = ("#F2E39B", "#F0CFD9", "#EDD3AC", "#C9DEC2", "#C3D9EE", "#DCCDE7")
@@ -156,7 +246,7 @@ ACTION_GIFS = {
 RARE_POOL = [
     ("B/启动.gif", 0.935),
     ("A/启动.gif", 0.905),
-    ("A/举牌.gif", 0.875),
+    ("B/中指.gif", 0.875),
     ("A/口水.gif", 0.845),
     ("A/哼哼.gif", 0.815),
     ("A/喝茶.gif", 0.785),
@@ -165,7 +255,7 @@ RARE_POOL = [
     ("A/灵光.gif", 0.695),
     ("A/端详.gif", 0.665),
     ("A/震惊.gif", 0.635),
-    ("B/中指.gif", 0.605),
+    ("A/举牌.gif", 0.605),
     ("B/噗呲.gif", 0.575),
     ("A/喜欢.gif", 0.545),
     ("B/思考.gif", 0.515),

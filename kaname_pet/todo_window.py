@@ -371,6 +371,12 @@ class TodoWindow(QWidget):
         mem["is_task"] = True
         mem["done"] = False
         self.pet.memories_changed()
+        if self.pet.raise_system.is_enabled():
+            changes = self.pet.raise_system.food_reward()
+            if changes:
+                self.pet._show_floating_text(changes)
+                if self.pet._raise_panel.isVisible():
+                    self.pet._raise_panel.refresh(self.pet.raise_system.get_panel_data())
 
     def _edit_deadline(self, mem):
         dlg = DeadlineDialog(self, current=mem.get("deadline"))

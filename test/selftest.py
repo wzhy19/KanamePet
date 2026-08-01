@@ -22,6 +22,7 @@ import kaname_pet.todo_window as todo_window_module  # noqa: E402
 from kaname_pet.bilibili import BilibiliMonitor  # noqa: E402
 from kaname_pet.cloud_tape import BiliAudioFetcher, CloudTapePlayer  # noqa: E402
 from kaname_pet.gif_player import GifPlayer  # noqa: E402
+from kaname_pet.raise_system import RaiseSystem  # noqa: E402
 from kaname_pet.pet_window import PetWindow  # noqa: E402
 from kaname_pet.settings_window import SettingsWindow  # noqa: E402
 from kaname_pet.todo_window import NoteContainer, NoteFrame, TodoWindow  # noqa: E402
@@ -156,9 +157,9 @@ def check_click_reactions():
     window._reset_click_count()
     assert window._click_count == 0, "超时后计数器应重置"
 
-    # 计数器为 0 时的孤立双击：真实事件序列为
+    # 计数器为 0 时的双击：真实事件序列为
     # 按下 → 松手（候选单击，判定前不得计数）→ 双击 → 第二次松手（被忽略）。
-    # 应触发“变态”且计数器保持 0
+    # 应触发“变态”并将计数器定位到 2，防止反复双击卡在同一反应刷收益
     from PySide6.QtCore import QEvent, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
 
@@ -172,11 +173,11 @@ def check_click_reactions():
     assert window._click_count == 0, "候选单击在双击判定完成前不应计数"
     assert window._click_timer.isActive(), "候选单击应启动双击判定计时"
     window.mouseDoubleClickEvent(press)
-    assert window._click_count == 0, "孤立双击不应计数"
+    assert window._click_count == 2, "计数=0 的双击应定位到计数 2"
     assert not window._click_timer.isActive(), "双击应取消单击判定"
     assert window.state == cst.ACTION and window.player is not None
     window.mouseReleaseEvent(release)
-    assert window._click_count == 0, "双击后的第二次松手必须被忽略"
+    assert window._click_count == 2, "双击后的第二次松手必须被忽略"
 
     # 单击确认路径：松手后判定超时（此处直接触发槽函数）才计入连击窗口
     window._reset_click_count()
@@ -187,7 +188,7 @@ def check_click_reactions():
     assert window._click_count == 1, "单击确认后应计为第 1 次互动"
     window.deleteLater()
     print("连击互动检查通过：1摸头/2变态/3慌/4+生气，10 秒窗口 / 反应中 5 秒重置，"
-          "计数=0 时双击触发变态且不计数")
+          "计数=0 时双击触发变态并定位到计数 2")
 
 
 def check_memory_persistence():
@@ -372,7 +373,7 @@ def check_settings():
         assert not (pet2.windowFlags() & Qt.WindowStaysOnTopHint)
         pet2.deleteLater()
 
-        # 设置面板：左侧竖排“通用 / 网络 / 关于”三个标签页
+        # 设置面板：左侧竖排“通用 / 网络 / 养成 / 关于”四个标签页
         sw = SettingsWindow(pet)
         assert sw.general_page.top_switch.isChecked() is False, (
             "开关应反映当前设置"
@@ -387,6 +388,11 @@ def check_settings():
         assert hasattr(sw.network_page, "route_edge"), "网络页应有 Edge 路线单选"
         assert hasattr(sw.network_page, "route_requests"), "网络页应有 requests 路线单选"
         assert sw.network_page.route_edge.isChecked(), "默认应选中 Edge 无头浏览器路线"
+        assert hasattr(sw, "raise_page"), "设置面板应包含养成标签页"
+        assert hasattr(sw.raise_page, "enable_switch"), "养成页应有开关"
+        assert hasattr(sw.raise_page, "rate_slow"), "养成页应有节奏单选"
+        assert hasattr(sw.raise_page, "nick_edit"), "养成页应有昵称输入"
+        assert hasattr(sw.raise_page, "reset_btn"), "养成页应有重置按钮"
         sw.deleteLater()
         pet.deleteLater()
 
@@ -457,6 +463,95 @@ def check_cloud_tape():
     print("雲磁带检查通过：类与菜单入口存在")
 
 
+def check_raise_system():
+    """养成系统：可构造、持久化、等级/上限计算、低体力惩罚、设置页入口。"""
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(suffix=".json")
+    os.close(fd)
+    original = cst.RAISE_FILE
+    cst.RAISE_FILE = tmp
+    try:
+        pet = PetWindow()
+        assert hasattr(pet, "raise_system"), "PetWindow 应持有 RaiseSystem"
+        assert hasattr(pet, "_raise_panel"), "PetWindow 应持有 RaisePanel"
+        assert not pet.raise_system.is_enabled(), "养成默认应关闭"
+        assert pet.raise_system.nickname() == cst.DEFAULT_RAISE_SETTINGS["nickname"]
+
+        # 养成关闭时 Alt+左键 不应打开面板；开启后可打开，再关闭后立即收起
+        pet._toggle_raise_panel()
+        assert not pet._raise_panel.isVisible(), "养成关闭时 Alt+左键 不应打开面板"
+        pet.raise_system.set_enabled(True)
+        pet._toggle_raise_panel()
+        assert pet._raise_panel.isVisible(), "养成开启时 Alt+左键 应打开面板"
+        pet.raise_system.set_enabled(False)
+        pet._toggle_raise_panel()
+        assert not pet._raise_panel.isVisible(), "养成再次关闭后面板应收起且打不开"
+
+        # 等级函数单调且边界正确
+        assert RaiseSystem.level_from_exp(0) == 0
+        assert RaiseSystem.level_from_exp(100000) == 333
+        levels = [RaiseSystem.level_from_exp(e) for e in range(0, 100000, 1000)]
+        assert all(levels[i] <= levels[i + 1] for i in range(len(levels) - 1)), "等级应单调不减"
+
+        # 上限随等级增长（友情）；体力上限固定 60
+        pet.raise_system.exp = 100000
+        pet.raise_system._level = RaiseSystem.level_from_exp(pet.raise_system.exp)
+        assert pet.raise_system.max_friendship >= 333.0, "满级时友情台阶 9（333）必须可达"
+        assert pet.raise_system.max_friendship < 333.5, "满级友情上限取整后应保持 333（特殊数字）"
+        assert pet.raise_system.max_stamina == 60.0, "体力上限应固定为 60，不随等级膨胀"
+
+        # 互动映射表完整
+        for name, reward in cst.INTERACTION_REWARDS.items():
+            for key in ("stamina", "friendship", "exp"):
+                assert key in reward, "{} 缺少 {} 字段".format(name, key)
+            assert "satiety" in reward, "{} 缺少 satiety 字段".format(name)
+
+        # 低体力惩罚：非免疫互动友情与经验收益减半
+        pet.raise_system._enabled = True
+        pet.raise_system.stamina = 5.0  # 远低于上限 60 的 9.99%
+        pet.raise_system.friendship = 10.0
+        pet.raise_system.exp = 100.0
+        pet.raise_system.satiety = 20.0
+        changes = pet.raise_system.apply_interaction("touch")
+        assert changes.get("friendship", 0) == 0.15, "低体力时非免疫互动友情收益应减半"
+        assert changes.get("exp", 0) == 1.5, "低体力时非免疫互动经验收益应减半"
+        # 免疫互动（如喝点）不受惩罚
+        pet.raise_system.friendship = 10.0
+        pet.raise_system.exp = 100.0
+        changes = pet.raise_system.apply_interaction("menu_drink")
+        assert changes.get("friendship", 0) > 0, "低体力时免疫互动应有友情收益"
+        assert changes.get("exp", 0) > 0, "低体力时免疫互动应有经验收益"
+
+        # 持久化
+        pet.raise_system.set_enabled(True)
+        pet.raise_system.set_nickname("测试前辈")
+        pet.raise_system.set_tick_rate("fast")
+        pet.raise_system.stamina = 50.0
+        pet.raise_system.satiety = 20.0
+        pet.raise_system.friendship = 40.0
+        pet.raise_system.exp = 1234.0
+        pet.raise_system._save()
+
+        pet2 = PetWindow()
+        assert pet2.raise_system.is_enabled()
+        assert pet2.raise_system.nickname() == "测试前辈"
+        assert pet2.raise_system.tick_rate() == "fast"
+        assert pet2.raise_system.exp == 1234.0
+        pet2.deleteLater()
+
+        pet.raise_system.reset()
+        assert pet.raise_system.is_enabled()
+        assert pet.raise_system.nickname() == cst.DEFAULT_RAISE_SETTINGS["nickname"]
+
+        pet.deleteLater()
+    finally:
+        cst.RAISE_FILE = original
+        os.unlink(tmp)
+
+    print("养成系统检查通过：默认值、持久化、等级上限、低体力惩罚、互动映射均正常")
+
+
 def main_entry():
     app = QApplication(sys.argv)
     check_gifs()
@@ -470,6 +565,7 @@ def main_entry():
     check_bilibili_monitor()
     check_click_through_menu()
     check_cloud_tape()
+    check_raise_system()
     check_settings()
     print("SELFTEST OK")
     app.quit()
