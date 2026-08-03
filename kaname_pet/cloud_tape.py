@@ -389,6 +389,9 @@ class BiliAudioFetcher(QObject):
 class CloudTapePlayer(QWidget):
     """雲磁带播放器：卡片内容区 + 封面图 + 进度条与控制按钮。"""
 
+    # 成功开始播放一首新曲目时发出（用于养成奖励）
+    playback_started = Signal()
+
     def __init__(self, pet, parent=None):
         # 作为独立顶级窗口打开；作为 PetWindow 的子窗口创建 native window 时
         # 会触发 access violation，具体原因与重构后的模块状态有关。
@@ -566,6 +569,7 @@ class CloudTapePlayer(QWidget):
         self.up_label.setText("UP：{}".format(up_name or "未知"))
         self._load_cover(cover_path)
         self._player.play()
+        self.playback_started.emit()
 
     def _load_cover(self, cover_path):
         if not cover_path or not os.path.exists(cover_path):
@@ -611,6 +615,7 @@ class CloudTapePlayer(QWidget):
         if self._loop_mode:
             self._player.setPosition(0)
             self._player.play()
+            self.playback_started.emit()
         else:
             self._play_next()
 

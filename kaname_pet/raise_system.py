@@ -267,8 +267,9 @@ class RaiseSystem(QObject):
     def apply_interaction(self, name, low_stamina_immune=False):
         """根据互动名称结算数值，返回变化字典（未启用时返回空）。
 
-        当体力为 0，或当前体力不足以支付该互动标称所需体力时，
-        桌宠仍可响应互动，但不产生任何数值变动（包括不扣体力）。
+        当互动需要消耗体力且当前体力不足以支付时，桌宠仍可响应互动，
+        但不产生任何数值变动（包括不扣体力）；不消耗体力的互动（如投喂）
+        不受体力为 0 的限制，仍会正常结算。
         """
         if not self._enabled:
             return {}
@@ -279,8 +280,8 @@ class RaiseSystem(QObject):
         reward = dict(table[name])
         # 该互动所需体力（负数表示消耗，正数/零表示不消耗）
         stamina_cost = -min(0, reward.get("stamina", 0))
-        # 体力为 0 或不足以支付成本时：可响应，无收益
-        if self.stamina <= 0 or self.stamina < stamina_cost:
+        # 需要消耗体力但不足以支付时：可响应，无收益
+        if stamina_cost > 0 and self.stamina < stamina_cost:
             return {}
 
         old = {
@@ -335,7 +336,7 @@ class RaiseSystem(QObject):
     # 状态查询与文案
     # -----------------------------------------------------------------------
     def is_low_stamina(self):
-        return self.stamina < self.max_stamina * 0.0999
+        return 0 < self.stamina < 6
 
     def is_hungry(self):
         # 喂饭提醒阈值：饱腹度低于 20（中高饱腹分界线）时即可触发

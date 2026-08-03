@@ -386,6 +386,14 @@ class PetWindow(QWidget):
                 self.state = RARE
                 self._play(rel_path, loops=3)
                 self._show_action_line(rel_path)
+                if self.raise_system.is_enabled():
+                    changes = self.raise_system.apply_interaction(
+                        "rare_idle", low_stamina_immune=True
+                    )
+                    if changes:
+                        self._show_floating_text(changes)
+                        if self._raise_panel.isVisible():
+                            self._raise_panel.refresh(self.raise_system.get_panel_data())
                 return
         # 未命中任何阈值：继续空闲等待
         self._idle_timer.start(random.randint(*IDLE_TIMEOUT_RANDOM) * 1000)
@@ -752,7 +760,7 @@ class PetWindow(QWidget):
         menu.addAction(Action(
             FluentIcon.RINGER, "设置提醒", triggered=self._set_reminder))
         menu.addAction(Action(
-            FluentIcon.CLIPPING_TOOL, "截图", triggered=trigger_screenshot))
+            FluentIcon.CLIPPING_TOOL, "截图", triggered=self._on_screenshot))
         menu.addSeparator()
         # 第 3 组：窗口控制
         menu.addAction(Action(
@@ -1033,6 +1041,7 @@ class PetWindow(QWidget):
         from .cloud_tape import CloudTapePlayer
         if self._cloud_tape is None:
             self._cloud_tape = CloudTapePlayer(self)
+            self._cloud_tape.playback_started.connect(self._on_cloud_tape_play)
         screen = QGuiApplication.screenAt(self.frameGeometry().center())
         if screen is None:
             screen = QGuiApplication.primaryScreen()
@@ -1046,6 +1055,27 @@ class PetWindow(QWidget):
         QTimer.singleShot(0, self._cloud_tape.show)
         QTimer.singleShot(0, self._cloud_tape.raise_)
         QTimer.singleShot(0, self._cloud_tape.activateWindow)
+        self._reset_idle_timer()
+
+    def _on_cloud_tape_play(self):
+        """雲磁带成功开始播放曲目：结算实用功能养成奖励。"""
+        if not self.raise_system.is_enabled():
+            return
+        changes = self.raise_system.apply_interaction("cloud_tape_play")
+        if changes:
+            self._show_floating_text(changes)
+            if self._raise_panel.isVisible():
+                self._raise_panel.refresh(self.raise_system.get_panel_data())
+
+    def _on_screenshot(self):
+        """触发系统截图：成功调用时结算实用功能养成奖励。"""
+        success = trigger_screenshot()
+        if success and self.raise_system.is_enabled():
+            changes = self.raise_system.apply_interaction("screenshot")
+            if changes:
+                self._show_floating_text(changes)
+                if self._raise_panel.isVisible():
+                    self._raise_panel.refresh(self.raise_system.get_panel_data())
         self._reset_idle_timer()
 
     def _set_reminder(self):

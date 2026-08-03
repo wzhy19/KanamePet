@@ -509,7 +509,7 @@ def check_raise_system():
 
         # 低体力惩罚：非免疫互动友情与经验收益减半
         pet.raise_system._enabled = True
-        pet.raise_system.stamina = 5.0  # 远低于上限 60 的 9.99%
+        pet.raise_system.stamina = 5.0  # 0 < 行动力 < 6 即低体力
         pet.raise_system.friendship = 10.0
         pet.raise_system.exp = 100.0
         pet.raise_system.satiety = 20.0

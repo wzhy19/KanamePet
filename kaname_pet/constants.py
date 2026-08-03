@@ -12,8 +12,8 @@ DYNAMIC_FILE = os.path.join(
     os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
 )
 APP_NAME = "三雲要kaname桌宠"
-APP_VERSION = "0.8.3"
-APP_DATE = "2026-08-02"
+APP_VERSION = "0.8.6"
+APP_DATE = "2026-08-03"
 
 IDLE_DAY = "IDLE_DAY"
 IDLE_NIGHT = "IDLE_NIGHT"
@@ -87,8 +87,8 @@ RAISE_TICK_RATES = {
 # 取 sin 前 1/4 周期，exp = RAISE_MAX_EXP 时达到 Lv.333（满级）。
 RAISE_MAX_EXP = 10000.0
 
-# 每次升级自动恢复的体力（为上限的 1/6，既作为奖励又不会完全重置资源压力）
-RAISE_LEVEL_UP_STAMINA_RECOVER = 10.0
+# 每次升级自动恢复的体力（控制奖励幅度，防止体力通货膨胀）
+RAISE_LEVEL_UP_STAMINA_RECOVER = 6.0
 
 # 互动与养成数值映射：stamina/体力, satiety/饱腹, friendship/友情, exp/经验
 # 友情收益标定（仿真核对，见 test/sim_raise.py 场景 3）：活跃玩家每天友情进账略高于上限
@@ -104,16 +104,21 @@ INTERACTION_REWARDS = {
     "menu_drink": {"stamina": 0, "satiety": 5, "friendship": 0.1, "exp": 1, "low_stamina_immune": True},
     "menu_stick": {"stamina": -4, "satiety": 0, "friendship": 0.6, "exp": 5},
     "menu_like": {"stamina": -4, "satiety": 0, "friendship": 0.6, "exp": 5},
-    "menu_call": {"stamina": -6, "satiety": 0, "friendship": 0.5, "exp": 6},
+    "menu_call": {"stamina": -5, "satiety": 0, "friendship": 0.4, "exp": 5},
     # 拖放 / 记忆
     "eat": {"stamina": 0, "satiety": 5, "friendship": 0.1, "exp": 2, "low_stamina_immune": True},
-    "create_memory": {"stamina": -3, "satiety": 0, "friendship": 0.3, "exp": 3},
-    "text_drop": {"stamina": -3, "satiety": 0, "friendship": 0.3, "exp": 3},
+    "create_memory": {"stamina": -2, "satiety": 0, "friendship": 0.8, "exp": 4},
+    "text_drop": {"stamina": -2, "satiety": 0, "friendship": 0.8, "exp": 4},
     # 任务 / 提醒 / 其他
-    "complete_task": {"stamina": -1, "satiety": 0, "friendship": 0.2, "exp": 4},
-    "clean": {"stamina": -3, "satiety": 0, "friendship": 0.1, "exp": 2},
-    "bilibili_manual": {"stamina": -6, "satiety": 0, "friendship": 0.6, "exp": 2},
+    "complete_task": {"stamina": -1, "satiety": 0, "friendship": 0.4, "exp": 2},
+    "clean": {"stamina": -3, "satiety": 0, "friendship": 0.1, "exp": 6},
+    "bilibili_manual": {"stamina": -6, "satiety": 0, "friendship": 0.3, "exp": 3},
     "food_reward": {"stamina": 0, "satiety": 10, "friendship": 0.1, "exp": 3, "low_stamina_immune": True},
+    # 稀有动作自动播放：陪伴式长期奖励
+    "rare_idle": {"stamina": -0.1, "satiety": 0, "friendship": 0.03, "exp": 0.03, "low_stamina_immune": True},
+    # 实用功能奖励：以 complete_task 为基准
+    "cloud_tape_play": {"stamina": -1, "satiety": 0, "friendship": 0.4, "exp": 2},
+    "screenshot": {"stamina": -1, "satiety": 0, "friendship": 0.4, "exp": 2},
 }
 
 # 低饱腹度时的临时动作文案（仅在养成系统开启时随机替换）
