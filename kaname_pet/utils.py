@@ -264,3 +264,20 @@ def open_netease_playlist():
     except Exception:
         _log_error(traceback.format_exc())
         return False
+
+
+def desktop_path():
+    """获取用户桌面路径：优先读注册表（兼容 OneDrive 重定向），失败回退 ~/Desktop。"""
+    if winreg is not None:
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders",
+            )
+            try:
+                return winreg.QueryValueEx(key, "Desktop")[0]
+            finally:
+                winreg.CloseKey(key)
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), "Desktop")

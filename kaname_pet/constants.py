@@ -12,8 +12,8 @@ DYNAMIC_FILE = os.path.join(
     os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
 )
 APP_NAME = "三雲要kaname桌宠"
-APP_VERSION = "0.8.6"
-APP_DATE = "2026-08-03"
+APP_VERSION = "0.9.0"
+APP_DATE = "2026-08-05"
 
 IDLE_DAY = "IDLE_DAY"
 IDLE_NIGHT = "IDLE_NIGHT"
@@ -57,6 +57,7 @@ DEFAULT_SETTINGS = {
     "bilibili_poll_interval_min": 10,
     "cloud_tape_fav_url": "https://space.bilibili.com/18872141/lists/6942902?type=season",
     "cloud_tape_cache_limit": 5,
+    "auto_clear_done": False,
 }
 
 # 养成系统持久化文件
@@ -70,15 +71,13 @@ DEFAULT_RAISE_SETTINGS = {
 }
 
 # 养成系统 tick 节奏：毫秒、低饱腹时体力衰减、高饱腹时恢复系数
-# 饱腹度按余弦前 1/4 周期衰减：satiety = 30 × cos(elapsed / SATIETY_EMPTY_TIME × π / 2)
-# 前期慢降、后期快降；满仓到归零统一为 SATIETY_EMPTY_TIME（3 小时），三档真实时间重合。
+# 饱腹度按cos前 1/4 周期衰减（前期慢降、后期快降）：satiety = 30 × cos(elapsed / SATIETY_EMPTY_TIME × π / 2)
+# 满仓到归零统一为 SATIETY_EMPTY_TIME（3 小时），三档真实时间重合。
 # 体力衰减/恢复仍随档位有不同真实流速（设计意图）。
-# 体力衰减标定（仿真核对，见 test/sim_raise.py）：体力上限固定 60。
-# 适中档饥饿时约 8 小时见底——隔夜必然饿到体力归零（睡眠时段无妨，早起喂饭即复活），
-# 但白天错过一餐不会瘫痪；缓慢档约 15 小时（隔夜只见底大半），极速档约 24 分钟（速通手感）。
 SATIETY_EMPTY_TIME_S = 3 * 3600  # 饱腹度从 30 降到 0 的时长（秒）
 RAISE_TICK_RATES = {
-    "slow": {"ms": 3 * 60 * 1000, "stamina_decay": 0.2, "recovery_ratio": 0.05},
+    # 缓慢档恢复系数 0.20：行动力 0→60 约 90 分钟，确保不超过饱腹度 30→20 的窗口（约 96 分钟）
+    "slow": {"ms": 3 * 60 * 1000, "stamina_decay": 0.2, "recovery_ratio": 0.20},
     "medium": {"ms": 30 * 1000, "stamina_decay": 0.06, "recovery_ratio": 0.05},
     "fast": {"ms": 3 * 1000, "stamina_decay": 0.125, "recovery_ratio": 0.05},
 }
@@ -90,10 +89,13 @@ RAISE_MAX_EXP = 10000.0
 # 每次升级自动恢复的体力（控制奖励幅度，防止体力通货膨胀）
 RAISE_LEVEL_UP_STAMINA_RECOVER = 6.0
 
+# 奶茶计数器：每天最多请要喝 12 杯有收益的奶茶（右键菜单喝点 / 滚轮上滚）
+MILK_DAILY_LIMIT = 12
+
+# 已通关：等级 Lv.333 且友情点达到 333.33 后置位；此后友情点每天自动 -3（非负）
+CLEAR_FRIENDSHIP_DAILY_DECAY = 3.0
+
 # 互动与养成数值映射：stamina/体力, satiety/饱腹, friendship/友情, exp/经验
-# 友情收益标定（仿真核对，见 test/sim_raise.py 场景 3）：活跃玩家每天友情进账略高于上限
-# 日扩张量——升级扩上限后友情约 1~2 天追平（前期可见差距），中后期贴合；
-# 台阶解锁由等级门槛驱动，台阶 9 与满级同日达成。
 INTERACTION_REWARDS = {
     # 单击 / 连击
     "touch": {"stamina": -2, "satiety": 0, "friendship": 0.3, "exp": 3},
@@ -132,24 +134,24 @@ HUNGRY_LINES = (
 
 # 低体力时的临时动作文案（仅在养成系统开启时随机替换）
 TIRED_LINES = (
-    "{nickname}……要现在好累哦……",
+    "{nickname}…要现在好累哦…",
     "呜，没力气陪你闹了……让要歇一下……",
     "现在要的电量不足了……{nickname}晚安！（缩）",
     "{nickname}，别再折腾要了啦……",
     "好累……要快变成一滩蛞蝓了……",
 )
 
-# 友情台阶解锁台词：每 37 友情解锁 2 句，共 9 级，最多 18 句；含 {nickname} 占位
+# 友情台阶解锁台词：每 37 友情解锁 3 句，共 9 级，最多 27 句；含昵称占位
 FRIENDSHIP_LINES = (
-    ("{nickname}……要已经记住你了！", "{nickname}，今天也来和要一起玩吗？"),
-    ("{nickname}，谢谢你的陪伴…", "{nickname}，谢谢你愿意投喂要；；"),
-    ("要也想和{nickname}玩游戏！", "要吃到好吃的也想分一点给{nickname}！"),
-    ("{nickname}知道嘛？神秘生物其实不是真正的蛞蝓！", "{nickname}知道嘛？谜之蛞蝓并不是从外星来的！"),
-    ("{nickname}，为什么晚上偷偷煮面吃！也不让要知道！！", "哼哼……看来下个夺舍的目标对象，就是{nickname}了……"),
-    ("梦到了不好的事情！梦里大家离我而去……{nickname}也会离开吗；；", "梦见所有人都被外星人抓走…{nickname}也是…好可怕；；"),
-    ("{nickname}，立刻带要出去吃牛肉面！牛肉饭也可以！！", "{nickname}，要现在命令你，监督本蛞蝓练歌！"),
-    ("{nickname}，在要看不到你的时候，你会在想要的事情么…", "谢谢{nickname}！！要，好开心…"),
-    ("{nickname}，约好了，一直陪着要，一起加油生活吧！", "能参与{nickname}的生活感觉很好 可能是邪恶蛞蝓的侵略性"),
+    ("{nickname}……要已经记住你了！", "{nickname}，今天也来和要一起玩吗？", "要希望{nickname}能和大家好好相处、互相包容、友善交流！"),
+    ("{nickname}，谢谢你的陪伴…", "{nickname}，谢谢你愿意投喂要；；", "要好好睡觉好好吃饭…{nickname}，你也是！"),
+    ("要也想和{nickname}玩游戏！", "要吃到好吃的也想分一点给{nickname}！", "来和要一起听歌嘛？LSC、STRANGE POP、ハイファイ新書，{nickname}，你挑一张！"),
+    ("{nickname}知道嘛？神秘生物其实不是真正的蛞蝓！", "{nickname}知道嘛？谜之蛞蝓并不是从外星来的！", "{nickname}知道嘛？kaname的性别就是knm啊！"),
+    ("{nickname}，为什么晚上偷偷煮面吃！也不让要知道！！", "哼哼……看来下个夺舍的目标对象，就是{nickname}了……", "{nickname}，要偷看了你的浏览器记录…你告诉要，柔情猫娘是什么…（盯"),
+    ("梦到了不好的事情！梦里大家离我而去……{nickname}也会离开吗；；", "梦见所有人都被外星人抓走…{nickname}你也是…好可怕；；", "给{nickname}一则忠告：饮料离床远点，瓶盖随时拧紧；；"),
+    ("{nickname}，立刻带要出去吃牛肉面！牛肉饭也可以！！", "{nickname}，要现在命令你，监督本蛞蝓练歌！", "{nickname}！要想决定你穿什么衣服！！做好觉悟吧w"),
+    ("{nickname}，在要看不到你的时候，你会在想要的事情么…", "谢谢{nickname}！！要，好开心…", "好喜欢直播哦！{nickname}看要的直播也会很开心嘛？"),
+    ("{nickname}，约好了，一直陪伴着要，一起加油生活吧！", "能参与{nickname}的生活感觉很好 可能是邪恶蛞蝓的侵略性", "要很贪心，要还想做更多事，想思考更多、创造更多……"),
 )
 
 RAISE_PANEL_COLOR = "#96b5dd"

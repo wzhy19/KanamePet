@@ -77,6 +77,7 @@ from .settings_window import SettingsWindow
 from .todo_window import TodoWindow
 from .ui_common import (
     BubbleWidget,
+    ClearCelebrationWidget,
     CountdownWidget,
     FloatingTextWidget,
     FoodFallWidget,
@@ -86,6 +87,7 @@ from .ui_common import (
 )
 from .utils import (
     _log_error,
+    desktop_path,
     is_night,
     load_settings,
     open_netease_playlist,
@@ -185,6 +187,8 @@ class PetWindow(QWidget):
         self.raise_system.values_changed.connect(self._on_raise_values_changed)
         self.raise_system.friendship_milestone.connect(self._on_raise_milestone)
         self.raise_system.food_falling.connect(self._on_food_falling)
+        self.raise_system.game_cleared.connect(self._on_game_cleared)
+        self._clear_celebration = None  # 通关庆贺全屏浮层
         self._active_floats = []  # 保持数值浮层/答谢食物的 Python 引用
         self._last_float_time = 0.0
         self._float_burst_index = 0
@@ -211,7 +215,7 @@ class PetWindow(QWidget):
 
     def _on_new_dynamic(self, text, link):
         """新动态提醒：显示对话框。want 统一由 want_play 信号驱动。"""
-        self._show_alert("要的新动态！", "『{}』".format(text), link or BILIBILI_DYNAMIC_URL)
+        self._show_alert("kaname有新的动态哦～", "『{}』".format(text), link or BILIBILI_DYNAMIC_URL)
 
     def _on_live_started(self):
         """开播提醒：显示对话框。want 统一由 want_play 信号驱动。"""
@@ -267,8 +271,12 @@ class PetWindow(QWidget):
         self._play(ACTION_GIFS[key], loops=3, mirrored=mirrored)
         # 养成系统：根据动作键自动结算互动数值
         if self.raise_system.is_enabled() and key in cst.INTERACTION_REWARDS:
-            low_immune = cst.INTERACTION_REWARDS[key].get("low_stamina_immune", False)
-            changes = self.raise_system.apply_interaction(key, low_stamina_immune=low_immune)
+            if key == "menu_drink":
+                # 奶茶走每日计数器：满 12 杯后动画照常但无收益
+                changes = self.raise_system.apply_milk_drink()
+            else:
+                low_immune = cst.INTERACTION_REWARDS[key].get("low_stamina_immune", False)
+                changes = self.raise_system.apply_interaction(key, low_stamina_immune=low_immune)
             if changes:
                 self._show_floating_text(changes)
                 if self._raise_panel.isVisible():
@@ -312,13 +320,16 @@ class PetWindow(QWidget):
         if not lines:
             return
 
-        # 养成系统开启时，低饱腹/低体力概率替换为临时提示文案
+        # 养成系统开启时，低饱腹概率替换为临时提示文案；
+        # 低体力文案仅在该次互动完全无收益（体力不足以结算）时概率播放
         if self.raise_system.is_enabled() and key not in ("shout", "want"):
             if self.raise_system.is_hungry() and random.random() < 0.5:
                 self._bubble.show_text(self.raise_system.format_line(
                     self.raise_system.random_hungry_line()))
                 return
-            if self.raise_system.is_low_stamina() and random.random() < 0.5:
+            reward_key = key if key in cst.INTERACTION_REWARDS else "rare_idle"
+            if (self.raise_system.stamina_insufficient_for(reward_key)
+                    and random.random() < 0.5):
                 self._bubble.show_text(self.raise_system.format_line(
                     self.raise_system.random_tired_line()))
                 return
@@ -968,6 +979,26 @@ class PetWindow(QWidget):
         self.memories = deque(items, maxlen=333)
         self.memories_changed()
 
+    def export_memories(self, directory=None):
+        """将全部记忆导出为 txt（默认保存到用户桌面），返回文件路径。
+
+        无记忆时返回 None；写盘失败抛异常由调用方处理。
+        """
+        if not self.memories:
+            return None
+        if directory is None:
+            directory = desktop_path()
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = "雲储存_{}则记忆_{}.txt".format(len(self.memories), stamp)
+        path = os.path.join(directory, filename)
+        lines = [
+            "[{}] {}".format(m.get("ts", ""), m.get("text", ""))
+            for m in self.memories
+        ]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return path
+
 
     # -------------------------------------------------------------
     # 实用功能
@@ -1197,6 +1228,18 @@ class PetWindow(QWidget):
             sw.setChecked(on)
             sw.blockSignals(False)
 
+    def apply_auto_clear_done(self, on):
+        """切换“完成任务 3.33 秒后自动移出雲储存”并落盘。"""
+        on = bool(on)
+        self.settings["auto_clear_done"] = on
+        save_settings(self.settings)
+        # 同步设置面板开关
+        if self._settings_window is not None:
+            sw = self._settings_window.memory_page.auto_clear_switch
+            sw.blockSignals(True)
+            sw.setChecked(on)
+            sw.blockSignals(False)
+
     def apply_click_through(self, on):
         """切换鼠标穿透：开启后窗口不接收鼠标/拖动事件，可点击下层窗口。"""
         on = bool(on)
@@ -1235,6 +1278,17 @@ class PetWindow(QWidget):
         self._active_floats.append(widget)
         widget.destroyed.connect(lambda obj=widget: self._purge_float(obj))
         widget.show()
+
+    def _on_game_cleared(self):
+        """通关庆贺：全屏渐显贺图，停留后自动渐隐（Esc 可提前关闭）。"""
+        if self._clear_celebration is not None:
+            return
+        self._clear_celebration = ClearCelebrationWidget(
+            self, on_top=self.settings.get("always_on_top", True)
+        )
+        self._clear_celebration.destroyed.connect(
+            lambda: setattr(self, "_clear_celebration", None)
+        )
 
     def show_settings(self):
         """打开设置面板（通用 / 网络 / 养成 / 关于）。"""

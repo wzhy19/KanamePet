@@ -301,6 +301,27 @@ def check_todo_and_tasks():
         pet.delete_memory(m1)
         assert list(pet.memories) == [m2]
 
+        # 自动清理已完成任务（设置开启时）：完成后 3.33 秒移除，期间恢复则不移除
+        pet.settings["auto_clear_done"] = True
+        m2["is_task"] = True
+        todo._complete_task(m2)
+        todo._reopen_task(m2)
+        todo._auto_remove_completed(m2)
+        assert list(pet.memories) == [m2], "3.33 秒内恢复任务则不应被自动移除"
+        todo._complete_task(m2)
+        todo._auto_remove_completed(m2)
+        assert list(pet.memories) == [], "已完成任务应被自动移除"
+        pet.settings["auto_clear_done"] = False
+
+        # 导出全部记忆为 txt
+        with tempfile.TemporaryDirectory() as d:
+            pet._add_memory("导出测试")
+            path = pet.export_memories(d)
+            assert path and os.path.isfile(path), "导出应生成 txt 文件"
+            assert "则记忆" in os.path.basename(path), "文件名应包含记忆条数"
+            with open(path, encoding="utf-8") as f:
+                assert "导出测试" in f.read(), "导出内容应包含全部记忆"
+
         todo.deleteLater()
         pet.deleteLater()
     finally:
@@ -373,7 +394,7 @@ def check_settings():
         assert not (pet2.windowFlags() & Qt.WindowStaysOnTopHint)
         pet2.deleteLater()
 
-        # 设置面板：左侧竖排“通用 / 网络 / 养成 / 关于”四个标签页
+        # 设置面板：左侧竖排“通用 / 网络 / 养成 / 记忆 / 关于”五个标签页
         sw = SettingsWindow(pet)
         assert sw.general_page.top_switch.isChecked() is False, (
             "开关应反映当前设置"
@@ -393,6 +414,10 @@ def check_settings():
         assert hasattr(sw.raise_page, "rate_slow"), "养成页应有节奏单选"
         assert hasattr(sw.raise_page, "nick_edit"), "养成页应有昵称输入"
         assert hasattr(sw.raise_page, "reset_btn"), "养成页应有重置按钮"
+        assert hasattr(sw, "memory_page"), "设置面板应包含记忆标签页"
+        assert hasattr(sw.memory_page, "export_btn"), "记忆页应有导出按钮"
+        assert hasattr(sw.memory_page, "auto_clear_switch"), "记忆页应有自动清理开关"
+        assert not sw.memory_page.auto_clear_switch.isChecked(), "自动清理默认应关闭"
         sw.deleteLater()
         pet.deleteLater()
 
@@ -426,9 +451,14 @@ def check_reminder_dialog():
     assert not dlg.is_timer(), "切换后应为“要闹钟”模式"
     alarm_end = dlg.end_time()
     assert alarm_end >= now, "闹钟目标时刻应不早于当前时间"
+    # 闹钟分钟仅可选 5 的倍数（00, 05, ..., 55）
+    minutes = [dlg.minute_box.itemText(i) for i in range(dlg.minute_box.count())]
+    assert minutes == ["{:02d}".format(m) for m in range(0, 60, 5)], (
+        "闹钟分钟应为 5 的倍数"
+    )
     dlg.deleteLater()
     parent.deleteLater()
-    print("提醒对话框检查通过：计时/闹钟双模式可切换")
+    print("提醒对话框检查通过：计时/闹钟双模式可切换，闹钟分钟为 5 的倍数")
 
 
 def check_bilibili_monitor():
@@ -438,7 +468,21 @@ def check_bilibili_monitor():
     assert hasattr(monitor, "check_dynamic")
     assert hasattr(monitor, "manual_check_dynamic")
     monitor.deleteLater()
-    print("B站监控检查通过：监控对象可构造且标志位默认 False")
+    # 新动态/开播提醒弹窗：紧凑尺寸（宽度收窄）
+    from kaname_pet.bilibili import AlertDialog
+
+    dlg = AlertDialog("kaname有新的动态哦～", "『测试动态』", "https://example.com")
+    assert dlg.minimumWidth() <= 360, "提醒弹窗应收窄"
+    assert dlg.maximumWidth() <= 480, "提醒弹窗应收窄"
+    dlg.deleteLater()
+    print("B站监控检查通过：监控对象可构造且标志位默认 False，提醒弹窗紧凑")
+
+
+def check_esc_closes():
+    """雲储存 / 雲磁带 / 设置三个独立窗口均可用 Esc 关闭。"""
+    for cls in (TodoWindow, CloudTapePlayer, SettingsWindow):
+        assert "keyPressEvent" in cls.__dict__, "{} 应实现 Esc 关闭".format(cls.__name__)
+    print("Esc 检查通过：雲储存/雲磁带/设置均可按 Esc 关闭")
 
 
 def check_click_through_menu():
@@ -523,6 +567,83 @@ def check_raise_system():
         assert changes.get("friendship", 0) > 0, "低体力时免疫互动应有友情收益"
         assert changes.get("exp", 0) > 0, "低体力时免疫互动应有经验收益"
 
+        # 体力不足判定：仅当互动完全无收益时才为真（低体力文案的触发条件）
+        pet.raise_system.stamina = 5.0
+        assert not pet.raise_system.stamina_insufficient_for("touch"), (
+            "低体力但仍可减半结算时不应判定为无收益"
+        )
+        pet.raise_system.stamina = 1.0
+        assert pet.raise_system.stamina_insufficient_for("touch"), (
+            "体力不足以支付互动消耗时应判定为无收益"
+        )
+        assert not pet.raise_system.stamina_insufficient_for("menu_drink"), (
+            "不消耗体力的互动不应判定为无收益"
+        )
+
+        # 奶茶计数器：每天最多 12 杯有收益，满杯后仅播放动画无收益
+        pet.raise_system.stamina = 60.0
+        pet.raise_system.satiety = 20.0
+        pet.raise_system.milk_count = 0
+        changes = pet.raise_system.apply_milk_drink()
+        assert pet.raise_system.milk_count == 1, "请喝奶茶应累计计数"
+        assert changes.get("satiety", 0) > 0, "未满杯时奶茶应有收益"
+        pet.raise_system.milk_count = cst.MILK_DAILY_LIMIT
+        satiety_before = pet.raise_system.satiety
+        assert pet.raise_system.apply_milk_drink() == {}, "满 12 杯后奶茶不应有收益"
+        assert pet.raise_system.satiety == satiety_before, "满杯后各数值均不变动"
+        # 跨天自动重置计数器
+        pet.raise_system._daily_date = "2000-01-01"
+        pet.raise_system._check_daily()
+        assert pet.raise_system.milk_count == 0, "跨天后奶茶计数器应重置为 0"
+
+        # 已通关标志：Lv.333 且友情点达 333.33 置位；通关后友情每日 -3（非负）
+        assert not pet.raise_system.completed, "初始应为未通关"
+        fired = []
+        pet.raise_system.game_cleared.connect(lambda: fired.append(1))
+        pet.raise_system.exp = cst.RAISE_MAX_EXP
+        pet.raise_system._level = 333
+        pet.raise_system.friendship = pet.raise_system.max_friendship
+        pet.raise_system._check_completed()
+        assert pet.raise_system.completed, "满级满友情应置为已通关"
+        assert fired == [1], "通关转换时应发射一次庆贺信号"
+        pet.raise_system._check_completed()
+        assert fired == [1], "已通关后不应重复发射庆贺信号"
+        assert pet._clear_celebration is not None, "通关时应展示全屏庆贺浮层"
+        from PySide6.QtGui import QPixmap
+
+        pix = QPixmap(resource_path(os.path.join("assets", "恭喜通关.png")))
+        assert not pix.isNull(), "通关贺图 assets/恭喜通关.png 应存在且可解码"
+        pet.raise_system.friendship = 38.0
+        pet.raise_system._daily_date = "2000-01-01"
+        pet.raise_system._check_daily()
+        assert abs(pet.raise_system.friendship - 35.0) < 1e-9, "通关后友情点应每日 -3"
+        # 扣除后跌破 37：_check_daily 内部联动触发通关回落
+        assert not pet.raise_system.completed, "友情点跌破 37 应撤销已通关标志"
+
+        # 通关回落：重新锁住全部特殊台词（音符清零）
+        pet.raise_system.completed = True
+        pet.raise_system._unlocked_lines = {0, 1, 2}
+        pet.raise_system.friendship = 36.9
+        pet.raise_system._check_clear_regression()
+        assert not pet.raise_system.completed, "友情点跌破 37 应撤销已通关标志"
+        assert not pet.raise_system._unlocked_lines, "应重新锁住全部已解锁特殊台词"
+
+        # 非负保护：扣除至 0 以下按 0 计
+        pet.raise_system.completed = True
+        pet.raise_system.friendship = 2.0
+        pet.raise_system._daily_date = "2000-01-01"
+        pet.raise_system._check_daily()
+        assert pet.raise_system.friendship == 0.0, "友情点扣除后应保持非负"
+
+        # 数值变化浮层：上升动画为匀速
+        from PySide6.QtCore import QEasingCurve
+
+        from kaname_pet.ui_common import FloatingTextWidget
+
+        fw = FloatingTextWidget(pet, {"exp": 1})
+        assert fw._anim.easingCurve() == QEasingCurve.Type.Linear, "浮层上升应匀速"
+        fw.deleteLater()
+
         # 持久化
         pet.raise_system.set_enabled(True)
         pet.raise_system.set_nickname("测试前辈")
@@ -563,6 +684,7 @@ def main_entry():
     check_todo_and_tasks()
     check_reminder_dialog()
     check_bilibili_monitor()
+    check_esc_closes()
     check_click_through_menu()
     check_cloud_tape()
     check_raise_system()

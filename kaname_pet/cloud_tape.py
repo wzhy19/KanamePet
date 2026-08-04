@@ -701,3 +701,10 @@ class CloudTapePlayer(QWidget):
         if self._player is not None:
             self._player.stop()
         event.accept()
+
+    def keyPressEvent(self, event):
+        # Esc 关闭当前窗口
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)

@@ -2,6 +2,7 @@
 """通用 UI 组件：气泡、倒计时、Fluent 对话框与材质效果。"""
 
 import sys
+import os
 import random
 from datetime import datetime, timedelta
 
@@ -48,7 +49,10 @@ class BubbleWidget(QWidget):
         self.label = QLabel(self)
         self.label.setTextFormat(Qt.PlainText)
         self.label.setWordWrap(True)
-        self.label.setMaximumWidth(360)
+        # 设定最小/最大宽度，保证气泡为宽 > 高的扁长方形，不出现近正方形
+        self.label.setMinimumWidth(220)
+        self.label.setMaximumWidth(420)
+        self.label.setAlignment(Qt.AlignCenter)
         self.label.setStyleSheet(
             "QLabel {"
             " background-color: #FFF8E7;"
@@ -200,7 +204,8 @@ class MemoryDialog(MessageBoxBase):
 class ReminderDialog(MessageBoxBase):
     """设置提醒：分为“要计时”和“要闹钟”两个区块，使用堆叠控件保持尺寸稳定。"""
 
-    MINUTES = ("{:02d}".format(m) for m in range(60))
+    # 闹钟分钟仅可选 5 的倍数（00, 05, ..., 55）
+    MINUTES = tuple("{:02d}".format(m) for m in range(0, 60, 5))
 
     def __init__(self, parent=None, default_minutes=15):
         super().__init__(parent)
@@ -244,18 +249,17 @@ class ReminderDialog(MessageBoxBase):
         self.hour_box = ComboBox(self.alarm_widget)
         self.hour_box.addItems(["{:02d}".format(h) for h in range(24)])
         self.minute_box = ComboBox(self.alarm_widget)
-        self.minute_box.addItems(["{:02d}".format(m) for m in range(60)])
+        self.minute_box.addItems(list(self.MINUTES))
         a.addWidget(self.hour_box)
         a.addWidget(BodyLabel(":", self.alarm_widget))
         a.addWidget(self.minute_box)
         a.addStretch(1)
         self.stack.addWidget(self.alarm_widget)
 
-        # 默认下一个整分钟
-        nxt = datetime.now() + timedelta(minutes=1)
-        nxt = nxt.replace(second=0, microsecond=0)
+        # 默认 5 分钟后的下一个 5 分钟整点
+        nxt = datetime.now() + timedelta(minutes=5)
         self.hour_box.setCurrentIndex(nxt.hour)
-        self.minute_box.setCurrentIndex(nxt.minute)
+        self.minute_box.setCurrentIndex(nxt.minute // 5)
 
         self.yesButton.setText("开始")
         self.cancelButton.setText("取消")
@@ -390,12 +394,12 @@ class FloatingTextWidget(QWidget):
         # 目标漂移 67.5px；QPoint 使用整数坐标，取整为 68px
         end = start - QPoint(0, 68)
 
-        # 位移动画：3 秒向上漂移约 67.5px（半格桌宠高度）
+        # 位移动画：3 秒匀速向上漂移约 67.5px（半格桌宠高度）
         self._anim = QPropertyAnimation(self, b"pos", self)
         self._anim.setDuration(3000)
         self._anim.setStartValue(start)
         self._anim.setEndValue(end)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._anim.setEasingCurve(QEasingCurve.Type.Linear)
         self._anim.start()
 
         # 透明渐变：同步从完全不透明到完全透明，抵达最高点时恰好不可见
@@ -497,7 +501,7 @@ class RaisePanel(QWidget):
         note_row.addStretch(1)
         bond_layout.addLayout(note_row)
 
-        self.bond_label = BodyLabel("特殊台词解锁 0/9", self)
+        self.bond_label = BodyLabel("特殊台词解锁", self)
         self.bond_label.setAlignment(Qt.AlignCenter)
         self.bond_label.setStyleSheet(
             "color: #ffffff; background-color: transparent; font-size: 10px;"
@@ -577,8 +581,9 @@ class RaisePanel(QWidget):
                 maximum = data[max_key]
                 pct = min(100, int(current / maximum * 100)) if maximum > 0 else 0
                 self.bars[key].setValue(pct)
+                # 取整方式统一为 round，与经验值一致
                 self.value_labels[key].setText(
-                    "{}/{}".format(int(current), int(maximum))
+                    "{}/{}".format(round(current), round(maximum))
                 )
         # 更新音符颜色与说明文字
         unlocked = data.get("unlocked_count", 0)
@@ -587,7 +592,7 @@ class RaisePanel(QWidget):
             note.setStyleSheet(
                 "color: {}; background-color: transparent; font-size: 12px;".format(color)
             )
-        self.bond_label.setText("特殊台词解锁 {}/9".format(unlocked))
+        self.bond_label.setText("特殊台词解锁")
 
         self.adjustSize()
         self._place_near_pet()
@@ -753,6 +758,90 @@ class FoodFallWidget(QWidget):
         painter.translate(self._pad + self._img_w / 2.0, self._pad + self._img_h / 2.0)
         painter.rotate(self._angle)
         painter.drawPixmap(-self._img_w / 2.0, -self._img_h / 2.0, self._pix)
+        painter.end()
+
+
+# ---------------------------------------------------------------------------
+# 通关庆贺：已通关标志 False -> True 时，全屏渐显 assets/恭喜通关.png。
+# 柔和的浅蓝半透明底衬（与贺图配色一致），渐显 -> 停留 -> 渐隐，
+# 仅 Esc 可提前关闭，避免突兀。
+# ---------------------------------------------------------------------------
+class ClearCelebrationWidget(QWidget):
+    """全屏展示通关贺图：渐显 0.8s，停留 6s，渐隐 0.8s 后自动关闭。"""
+
+    _FADE_MS = 800
+    _HOLD_MS = 6000
+
+    def __init__(self, pet, on_top=True):
+        super().__init__(None)
+        self._pet = pet
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        if on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self._closing = False
+
+        self._pix = QPixmap(resource_path(os.path.join("assets", "恭喜通关.png")))
+
+        # 覆盖桌宠所在屏幕的整个屏幕（含任务栏区域）
+        from PySide6.QtGui import QGuiApplication
+
+        screen = None
+        if pet is not None:
+            screen = QGuiApplication.screenAt(pet.frameGeometry().center())
+        if screen is None:
+            screen = QGuiApplication.primaryScreen()
+        self.setGeometry(screen.geometry())
+
+        self.setWindowOpacity(0.0)
+        self.show()
+        self.raise_()
+
+        # 渐显
+        self._fade_in = self._make_fade(1.0)
+        self._fade_in.start()
+        # 停留结束后渐隐关闭
+        QTimer.singleShot(self._FADE_MS + self._HOLD_MS, self._dismiss)
+
+    def _make_fade(self, end_opacity):
+        anim = QPropertyAnimation(self, b"windowOpacity", self)
+        anim.setDuration(self._FADE_MS)
+        anim.setStartValue(self.windowOpacity())
+        anim.setEndValue(end_opacity)
+        anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        return anim
+
+    def _dismiss(self):
+        if self._closing:
+            return
+        self._closing = True
+        self._fade_out = self._make_fade(0.0)
+        self._fade_out.finished.connect(self.close)
+        self._fade_out.start()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self._dismiss()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        # 与贺图同色系（浅蓝）的柔和底衬，略带透明
+        painter.fillRect(self.rect(), QColor(219, 233, 248, 205))
+        if not self._pix.isNull():
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            scaled = self._pix.scaled(
+                int(self.width() * 0.86),
+                int(self.height() * 0.86),
+                Qt.KeepAspectRatio,
+                Qt.SmoothTransformation,
+            )
+            x = (self.width() - scaled.width()) // 2
+            y = (self.height() - scaled.height()) // 2
+            painter.drawPixmap(x, y, scaled)
         painter.end()
 
 

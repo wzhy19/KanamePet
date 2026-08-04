@@ -31,14 +31,16 @@ except ImportError:  # 兜底：缺少依赖时禁用B站动态/直播提醒
     requests = None
 
 try:
-    from selenium import webdriver
+    from selenium.webdriver.edge.webdriver import WebDriver as EdgeWebDriver
     from selenium.webdriver.edge.service import Service as EdgeService
     from selenium.webdriver.edge.options import Options as EdgeOptions
+    from selenium.webdriver.support.ui import WebDriverWait
     from webdriver_manager.microsoft import EdgeChromiumDriverManager
 except ImportError:
-    webdriver = None
+    EdgeWebDriver = None
     EdgeService = None
     EdgeOptions = None
+    WebDriverWait = None
     EdgeChromiumDriverManager = None
 
 # ---------------------------------------------------------------------------
@@ -75,7 +77,11 @@ class BilibiliAPIClient:
             else:
                 _log_error("B站API客户端：requests 依赖不可用，requests/WBI 方案无法启动")
         else:
-            self.ready = (webdriver is not None and EdgeChromiumDriverManager is not None)
+            self.ready = (
+                EdgeWebDriver is not None
+                and WebDriverWait is not None
+                and EdgeChromiumDriverManager is not None
+            )
             if self.ready:
                 _log_info("B站API客户端：使用 Edge 无头浏览器方案")
             else:
@@ -142,7 +148,7 @@ class BilibiliAPIClient:
         - link：详情页链接（opus / video 等），文字动态可能为空
         - live：是否为直播卡片
         """
-        if webdriver is None or EdgeOptions is None or EdgeService is None or EdgeChromiumDriverManager is None:
+        if EdgeWebDriver is None or EdgeOptions is None or EdgeService is None or WebDriverWait is None or EdgeChromiumDriverManager is None:
             return None
         driver = None
         try:
@@ -155,11 +161,9 @@ class BilibiliAPIClient:
             options.add_argument("--disable-blink-features=AutomationControlled")
             options.add_argument("--user-agent=" + self._USER_AGENT)
             service = EdgeService(EdgeChromiumDriverManager().install())
-            driver = webdriver.Edge(service=service, options=options)
-            driver.get(BILIBILI_DYNAMIC_URL)
-            time.sleep(4)
-            items = driver.execute_script(
-                """
+            driver = EdgeWebDriver(service=service, options=options)
+            driver.set_page_load_timeout(30)
+            extract_js = """
                 var items = document.querySelectorAll('.bili-dyn-list__item');
                 var out = [];
                 for (var i = 0; i < items.length; i++) {
@@ -188,8 +192,30 @@ class BilibiliAPIClient:
                     out.push({text: text, time: time, link: link, live: live});
                 }
                 return out;
-                """
-            )
+            """
+            items = None
+            for attempt in range(2):
+                if attempt:
+                    _log_info("无头浏览器 DOM 为空，刷新页面后重试")
+                    driver.refresh()
+                else:
+                    driver.get(BILIBILI_DYNAMIC_URL)
+                try:
+                    WebDriverWait(driver, 15).until(
+                        lambda d: d.execute_script(
+                            "return document.querySelectorAll('.bili-dyn-list__item').length > 0"
+                        )
+                    )
+                except Exception:
+                    title = driver.title
+                    _log_info(
+                        "无头浏览器等待动态列表超时: title={}, url={}".format(
+                            title, driver.current_url
+                        )
+                    )
+                items = driver.execute_script(extract_js)
+                if items:
+                    break
             _log_info("无头浏览器 DOM 提取到 {} 条动态".format(len(items) if items else 0))
             return items
         except Exception:
@@ -408,11 +434,12 @@ class AlertDialog(QDialog):
         self.link = link
         self.setWindowTitle(title)
         self.setWindowFlags(Qt.Dialog | Qt.WindowCloseButtonHint)
-        self.setMinimumWidth(420)
-        self.setMaximumWidth(540)
+        # 缩小弹窗：窄宽度 + 紧凑边距，按钮保持底部居中
+        self.setMinimumWidth(340)
+        self.setMaximumWidth(460)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(14)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
         self.title_label = SubtitleLabel(title, self)
         layout.addWidget(self.title_label)
         self.body_label = BodyLabel(body, self)
@@ -422,9 +449,7 @@ class AlertDialog(QDialog):
         btn = PushButton("去看看", self)
         btn.setMinimumWidth(120)
         btn.clicked.connect(self._open_link)
-        layout.addSpacing(8)
         layout.addWidget(btn, alignment=Qt.AlignCenter)
-        layout.addStretch(1)
         self.setStyleSheet("QDialog { background-color: #FAFAFA; }")
         _apply_material(self)
 

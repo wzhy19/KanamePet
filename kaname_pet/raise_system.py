@@ -5,6 +5,7 @@ import json
 import os
 import random
 import traceback
+from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -23,6 +24,8 @@ class RaiseSystem(QObject):
     friendship_milestone = Signal(int, str)
     # 答谢食物掉落：图片路径
     food_falling = Signal(str)
+    # 已通关标志 False -> True 转换时发射（仅一次）
+    game_cleared = Signal()
 
     def __init__(self, pet):
         super().__init__(pet)
@@ -37,6 +40,9 @@ class RaiseSystem(QObject):
         self.exp = 0.0
         self._level = 0
         self._unlocked_lines = set()
+        self.milk_count = 0      # 今日已请要喝的奶茶杯数（每日重置）
+        self.completed = False   # 已通关标志：Lv.333 且友情点满 333.33 后置位
+        self._daily_date = ""    # 上次执行“每日一次”处理的日期
         self._load()
 
         self._timer = QTimer(self)
@@ -65,6 +71,9 @@ class RaiseSystem(QObject):
         self.friendship = float(data.get("friendship", self.friendship))
         self.exp = float(data.get("exp", self.exp))
         self._unlocked_lines = set(data.get("unlocked_lines", []))
+        self.milk_count = int(data.get("milk_count", 0))
+        self.completed = bool(data.get("completed", False))
+        self._daily_date = str(data.get("daily_date", ""))
         # 旧存档没有 satiety_elapsed，按 satiety 反推；以 satiety_elapsed 为权威值
         if "satiety_elapsed" in data:
             self._satiety_elapsed = float(data["satiety_elapsed"])
@@ -87,6 +96,9 @@ class RaiseSystem(QObject):
                 "friendship": self.friendship,
                 "exp": self.exp,
                 "unlocked_lines": sorted(self._unlocked_lines),
+                "milk_count": self.milk_count,
+                "completed": self.completed,
+                "daily_date": self._daily_date,
             }
             with open(cst.RAISE_FILE, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False)
@@ -168,6 +180,7 @@ class RaiseSystem(QObject):
             )
             self._clamp_values()
             self._save()
+        self._check_completed()
         return new_level
 
     # -----------------------------------------------------------------------
@@ -212,6 +225,9 @@ class RaiseSystem(QObject):
         self.exp = 0.0
         self._level = 0
         self._unlocked_lines = set()
+        self.milk_count = 0
+        self.completed = False
+        self._daily_date = ""
         self._clamp_values()
         self._sync_timer()
         self._save()
@@ -229,6 +245,7 @@ class RaiseSystem(QObject):
     def _tick(self):
         if not self._enabled:
             return
+        self._check_daily()
         rate = cst.RAISE_TICK_RATES[self._tick_rate]
         stamina_decay = rate["stamina_decay"]
         recovery_ratio = rate["recovery_ratio"]
@@ -262,6 +279,48 @@ class RaiseSystem(QObject):
             self.values_changed.emit(self._pack_changes(changes, old))
 
     # -----------------------------------------------------------------------
+    # 每日一次的处理：奶茶计数器清零；已通关后友情点每天 -3（非负）
+    # -----------------------------------------------------------------------
+    def _check_daily(self):
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self._daily_date == today:
+            return
+        self._daily_date = today
+        self.milk_count = 0
+        if self.completed and self.friendship > 0.0:
+            old = self.friendship
+            self.friendship = max(0.0, self.friendship - cst.CLEAR_FRIENDSHIP_DAILY_DECAY)
+            delta = round(self.friendship - old, 2)
+            if abs(delta) > 1e-9:
+                self.values_changed.emit({
+                    "friendship": delta,
+                    "friendship_old": old,
+                    "friendship_new": self.friendship,
+                })
+        self._check_clear_regression()
+        self._save()
+
+    def _check_completed(self):
+        """已通关判定：等级 Lv.333 且友情点达到上限 333.33 时置位（仅一次）。"""
+        if self.completed:
+            return
+        if self._level >= 333 and self.friendship >= self.max_friendship - 1e-9:
+            self.completed = True
+            self._save()
+            self.game_cleared.emit()
+
+    def _check_clear_regression(self):
+        """通关回落：已通关且友情点跌破 37（第一个友情台阶）时，
+        重新锁住全部已解锁特殊台词（音符进度清零），并将通关标志复位。"""
+        if not self.completed:
+            return
+        if self.friendship >= 37.0:
+            return
+        self.completed = False
+        self._unlocked_lines.clear()
+        self._save()
+
+    # -----------------------------------------------------------------------
     # 互动结算
     # -----------------------------------------------------------------------
     def apply_interaction(self, name, low_stamina_immune=False):
@@ -276,6 +335,7 @@ class RaiseSystem(QObject):
         table = cst.INTERACTION_REWARDS
         if name not in table:
             return {}
+        self._check_daily()
 
         reward = dict(table[name])
         # 该互动所需体力（负数表示消耗，正数/零表示不消耗）
@@ -309,9 +369,33 @@ class RaiseSystem(QObject):
         self._clamp_values()
         self._recalc_level()
         self._check_friendship_milestone()
+        self._check_completed()
+        self._check_clear_regression()
         self._save()
 
         return self._pack_changes(reward, old)
+
+    def apply_milk_drink(self):
+        """请要喝奶茶（右键菜单喝点 / 滚轮上滚）：每天最多 12 杯有收益。
+
+        计数器已满时仍返回空变化字典：动画与气泡照常播放，
+        但不产生任何数值变动，也不会弹出数值浮层。
+        """
+        if not self._enabled:
+            return {}
+        self._check_daily()
+        if self.milk_count >= cst.MILK_DAILY_LIMIT:
+            return {}
+        self.milk_count += 1
+        return self.apply_interaction("menu_drink", low_stamina_immune=True)
+
+    def stamina_insufficient_for(self, name):
+        """该互动当前是否因体力不足而完全无收益（对应互动不结算的情形）。"""
+        table = cst.INTERACTION_REWARDS
+        if name not in table:
+            return False
+        stamina_cost = -min(0, table[name].get("stamina", 0))
+        return stamina_cost > 0 and self.stamina < stamina_cost
 
     def food_reward(self):
         """答谢食物：掉落动画 + 数值奖励。"""

@@ -219,6 +219,13 @@ class TodoWindow(QWidget):
         self._hide_ghost()
         super().hideEvent(event)
 
+    def keyPressEvent(self, event):
+        # Esc 关闭当前窗口
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
     def closeEvent(self, event):
         self._hide_ghost()
         super().closeEvent(event)
@@ -371,6 +378,8 @@ class TodoWindow(QWidget):
         mem["is_task"] = True
         mem["done"] = False
         self.pet.memories_changed()
+        # 与“设置提醒”成功一致的庆祝：吐舌动画 + 答谢食物掉落 + 气泡台词
+        self.pet._play_action("tongue")
         if self.pet.raise_system.is_enabled():
             changes = self.pet.raise_system.food_reward()
             if changes:
@@ -389,6 +398,18 @@ class TodoWindow(QWidget):
         mem["done"] = True
         self.pet.memories_changed()
         self.pet.play_celebration()
+        # 设置中开启“自动清理已完成任务”时：3.33 秒后自动移出列表；
+        # 期间点击“恢复任务”作废旧结论，则本次不移除
+        if self.pet.settings.get("auto_clear_done", False):
+            QTimer.singleShot(3330, lambda m=mem: self._auto_remove_completed(m))
+
+    def _auto_remove_completed(self, mem):
+        """自动清理：任务仍为已完成且仍在列表中时才移除。"""
+        if not mem.get("done"):
+            return
+        if not any(m is mem for m in self.pet.memories):
+            return
+        self.pet.delete_memory(mem)
 
     def _reopen_task(self, mem):
         mem["done"] = False
