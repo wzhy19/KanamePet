@@ -332,13 +332,7 @@ class TodoWindow(QWidget):
                 w.deleteLater()
 
         memories = list(self.pet.memories)
-        tasks = [m for m in memories if m.get("is_task")]
-        undone = [m for m in tasks if not m.get("done")]
-        self.summary_label.setText(
-            "共 {} 条记忆 · 任务 {} 项（未完成 {}）".format(
-                len(memories), len(tasks), len(undone)
-            )
-        )
+        self.summary_label.setText("共 {} 条记忆".format(len(memories)))
 
         items = self._display_items()
         if not items:

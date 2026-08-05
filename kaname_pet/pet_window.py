@@ -47,6 +47,7 @@ from .constants import (
     APP_NAME,
     BILIBILI_DYNAMIC_URL,
     BILIBILI_LIVE_URL,
+    BUBBLE_SHOW_MS,
     CLICK_REACTION_RESET_MS,
     CLICK_REACTIONS,
     CLICK_WINDOW_MS,
@@ -173,6 +174,8 @@ class PetWindow(QWidget):
         # 气泡 / 倒计时浮层与待办窗口（跟随“始终置顶”设置）
         on_top = self.settings.get("always_on_top", True)
         self._bubble = BubbleWidget(self, on_top=on_top)
+        self._bubble.hidden.connect(self._drain_priority_bubble_queue)
+        self._priority_bubble_queue = []
         self._countdown_widget = CountdownWidget(self, on_top=on_top)
         self._todo = None
         self._cloud_tape = None
@@ -486,8 +489,9 @@ class PetWindow(QWidget):
             self._dragged = False
             self._drag_offset = None
             self._check_edges()
-            # 拖动松手时立即关闭拖动文案气泡
+            # 拖动松手时立即关闭拖动文案气泡；若队列里还有待显示的优先提醒则继续弹出
             self._bubble.hide()
+            self._drain_priority_bubble_queue()
             # 拖动期间倒计时归零：松手后立即补播“大叫.gif”
             if self._pending_shout:
                 self._pending_shout = False
@@ -694,6 +698,7 @@ class PetWindow(QWidget):
         self.place_overlays()
 
     def hideEvent(self, event):
+        self._priority_bubble_queue.clear()
         self._bubble.hide()
         self._countdown_widget.hide()
         self._raise_panel.hide()
@@ -705,14 +710,47 @@ class PetWindow(QWidget):
             m for m in self.memories if m.get("is_task") and not m.get("done")
         ]
 
+    def _format_ddl_remind_msg(self, dt, text, now, today):
+        """ Building message for DDL remind."""
+        overdue_days = (today - dt.date()).days
+        if overdue_days > 0:
+            return "「{}」已经过期 {} 天啦！".format(text, overdue_days)
+        if dt <= now:
+            return "「{}」已经过期啦！".format(text)
+        return "「{}」今天就是截止日啦！".format(text)
+
+    def _push_priority_bubbles(self, messages, ms=BUBBLE_SHOW_MS):
+        """优先气泡入队；若当前无优先气泡则立即显示首条，其余顺序播放。"""
+        if not messages or not self.isVisible():
+            return
+        items = [(text, ms) for text in messages]
+        if self._bubble.isVisible() and self._bubble.is_priority:
+            # 正在播放 DDL/任务提醒：只追加，避免重置计时器导致队列卡住
+            self._priority_bubble_queue.extend(items)
+            return
+        first_msg, first_ms = items[0]
+        self._priority_bubble_queue.extend(items[1:])
+        self._bubble.show_text(first_msg, ms=first_ms, priority=True)
+
+    def _enqueue_priority_bubbles(self, messages, ms=BUBBLE_SHOW_MS):
+        self._push_priority_bubbles(messages, ms=ms)
+
+    def _drain_priority_bubble_queue(self):
+        if self._bubble.isVisible() or not self._priority_bubble_queue:
+            return
+        text, ms = self._priority_bubble_queue.pop(0)
+        self._bubble.show_text(text, ms=ms, priority=True)
+
     def _maybe_remind_task(self):
-        """单击互动时：若存在未完成任务，弹出待办列表中的第一项。"""
+        """单击互动时：若存在未完成任务，依次提醒全部未完成任务。"""
         tasks = self._pending_tasks()
         if not tasks or not self.isVisible():
             return
-        text = tasks[-1]["text"]  # 待办列表最新在前，首项即最新一条
-        template = random.choice(TASK_REMINDERS)
-        self._bubble.show_text(template.replace("{}", text), priority=True)
+        messages = [
+            random.choice(TASK_REMINDERS).replace("{}", t["text"])
+            for t in reversed(tasks)
+        ]
+        self._push_priority_bubbles(messages)
 
     def _maybe_remind_ddl(self):
         """待机时提醒临近/已过期的任务截止日期（至少间隔 DDL_REMIND_S）。"""
@@ -733,17 +771,13 @@ class PetWindow(QWidget):
                 urgent.append((dt, m["text"]))
         if not urgent:
             return
-        urgent.sort()
-        dt, text = urgent[0]
-        overdue_days = (today - dt.date()).days
-        if overdue_days > 0:
-            msg = "「{}」已经过期 {} 天啦！".format(text, overdue_days)
-        elif dt <= now:
-            msg = "「{}」已经过期啦！".format(text)
-        else:
-            msg = "「{}」今天就是截止日啦！".format(text)
+        urgent.sort(key=lambda item: (item[0], item[1]))
+        messages = [
+            self._format_ddl_remind_msg(dt, text, now, today)
+            for dt, text in urgent
+        ]
         self._last_ddl_remind = now
-        self._bubble.show_text(msg, priority=True)
+        self._enqueue_priority_bubbles(messages)
 
     def contextMenuEvent(self, event):
         menu = RoundMenu(parent=self)

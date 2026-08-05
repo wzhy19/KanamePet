@@ -405,8 +405,8 @@ class NetworkPage(QWidget):
         layout.setContentsMargins(24, 20, 24, 24)
         layout.setSpacing(14)
 
-        # B站新动态 / 开播提醒
-        layout.addWidget(TitleLabel("B站新动态 / 开播提醒", self))
+        # 动态 / 开播提醒
+        layout.addWidget(TitleLabel("动态 / 开播提醒", self))
         reminder_card = SimpleCardWidget(self)
         reminder_layout = QVBoxLayout(reminder_card)
         reminder_layout.setContentsMargins(16, 12, 16, 12)

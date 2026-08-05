@@ -13,6 +13,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     Qt,
     QTimer,
+    Signal,
 )
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -38,6 +39,8 @@ from .constants import BUBBLE_SHOW_MS, RAISE_PANEL_COLOR
 from .utils import parse_deadline, resource_path
 
 class BubbleWidget(QWidget):
+    hidden = Signal()
+
     def __init__(self, pet, on_top=True):
         super().__init__(None)
         self._pet = pet
@@ -79,8 +82,10 @@ class BubbleWidget(QWidget):
             self._pet.place_overlays()
 
     def hide(self):
+        was_priority = self.is_priority
         self.is_priority = False
         super().hide()
+        self.hidden.emit()
 
     def mousePressEvent(self, event):
         self.hide()
@@ -562,6 +567,10 @@ class RaisePanel(QWidget):
             ("exp", "exp_to_next"),
         ):
             if key == "exp":
+                if data["level"] >= 333:
+                    self.bars[key].setValue(100)
+                    self.value_labels[key].setText("max")
+                    continue
                 # 经验条显示：当前等级内已获得经验 / 当前等级升级所需经验
                 current = data["exp"]
                 next_exp = self._next_exp(data["level"])

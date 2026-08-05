@@ -10,8 +10,8 @@ import traceback
 import webbrowser
 from datetime import datetime
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import Qt, QPointF
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
 
 from . import constants as cst
 from .constants import APP_NAME
@@ -28,6 +28,31 @@ def resource_path(rel):
         # 当前位于 kaname_pet/utils.py，项目根目录为其父目录
         base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel)
+
+
+def _next_track_icon(size=20, color="#000000"):
+    """下一首歌符号 ▶|"""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setBrush(QColor(color))
+    painter.setPen(Qt.NoPen)
+    scale = size / 16.0
+    bar_w = max(1, round(1.8 * scale))
+    painter.drawRect(
+        round(11.5 * scale), round(3 * scale), bar_w, round(10 * scale)
+    )
+    tri = QPolygonF(
+        [
+            QPointF(2 * scale, 3 * scale),
+            QPointF(10 * scale, 8 * scale),
+            QPointF(2 * scale, 13 * scale),
+        ]
+    )
+    painter.drawPolygon(tri)
+    painter.end()
+    return QIcon(pix)
 
 
 def _colored_icon(fluent_icon, color, size=16):

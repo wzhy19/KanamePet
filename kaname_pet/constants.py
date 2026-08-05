@@ -12,8 +12,8 @@ DYNAMIC_FILE = os.path.join(
     os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
 )
 APP_NAME = "三雲要kaname桌宠"
-APP_VERSION = "0.9.0"
-APP_DATE = "2026-08-05"
+APP_VERSION = "1.0.0_release"
+APP_DATE = "2026-08-06"
 
 IDLE_DAY = "IDLE_DAY"
 IDLE_NIGHT = "IDLE_NIGHT"

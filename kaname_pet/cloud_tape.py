@@ -29,7 +29,7 @@ from qfluentwidgets import (
 )
 
 from .ui_common import _apply_material
-from .utils import _log_error
+from .utils import _log_error, _next_track_icon
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -502,7 +502,7 @@ class CloudTapePlayer(QWidget):
         self.play_btn.clicked.connect(self._play_or_pause)
         control_layout.addWidget(self.play_btn)
 
-        self.next_btn = TransparentToolButton(FluentIcon.RIGHT_ARROW, card)
+        self.next_btn = TransparentToolButton(_next_track_icon(20), card)
         self.next_btn.setToolTip("换一首")
         self.next_btn.setEnabled(media_ok)
         self.next_btn.setFixedSize(30, 30)

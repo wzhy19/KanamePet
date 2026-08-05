@@ -364,7 +364,8 @@ class RaiseSystem(QObject):
         self.friendship = max(
             0.0, min(self.max_friendship, self.friendship + reward.get("friendship", 0))
         )
-        self.exp = max(0.0, self.exp + reward.get("exp", 0))
+        if self.exp < cst.RAISE_MAX_EXP:
+            self.exp = min(cst.RAISE_MAX_EXP, self.exp + reward.get("exp", 0))
 
         self._clamp_values()
         self._recalc_level()
