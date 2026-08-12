@@ -7,6 +7,7 @@
 作为实用的工具，也具有一些有用的功能。
 
 适用于 Windows 10/11。当前版本：**v1.0.0_release**（2026-08-06）。
+（Linux下可用，某些功能暂时不可用，没做对应处理）
 
 ## 功能一览
 
@@ -42,22 +43,25 @@
 - Python 3.10+ / PySide6（透明无边框窗口、GIF 逐帧播放、系统托盘）
 - pynput（F5 全局键盘监听）、send2trash（回收站删除）
 - requests + WBI 签名 / selenium + webdriver-manager（B站动态双查询路线）
-- PyInstaller 单文件打包（`KanamePet.spec`，已裁剪无用 Qt 组件）
+- Nuitka 单文件打包（`build.py`，已裁剪无用 Qt 组件）
 
 ## 运行与打包
 
 ```bash
+# 安装UV
+pip install uv
+
 # 安装依赖
-pip install -r requirements.txt
+uv sync
 
 # 运行
-python main.py
+uv run main.py
 
 # 打包前自检
-.venv/Scripts/python.exe test/selftest.py
+uv run test/selftest.py
 
-# 打包（产物 dist/KanamePet.exe 单文件）
-pyinstaller KanamePet.spec
+# 打包（产物 KanamePet.exe 单文件）
+uv run build.py
 ```
 
 ## 项目结构

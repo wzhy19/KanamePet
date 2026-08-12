@@ -1,0 +1,21 @@
+[project]
+name = "KanamePet"
+version = "1.0.0"
+description = "邪恶蛞蝓入侵了你的电脑，住在了你的桌面上。"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pynput>=1.8.2",
+    "pyside6>=6.11.1",
+    "pyside6-fluent-widgets>=1.11.3",
+    "requests>=2.34.2",
+    "selenium>=4.47.0",
+    "send2trash>=2.1.0",
+    "webdriver-manager>=4.1.2",
+]
+
+[dependency-groups]
+dev = [
+    "nuitka>=4.1.3",
+    "zstandard>=0.25.0",
+]

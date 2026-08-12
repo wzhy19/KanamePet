@@ -17,7 +17,7 @@
 
 ## 2. 技术栈
 
-- Python 3.10+（`.venv` 虚拟环境）
+- Python 3.10+（`uv` + `.venv` 虚拟环境）
 - GUI：PySide6（透明无边框窗口、GIF 播放、拖放、系统托盘）
 - 界面组件：PySide6-Fluent-Widgets（开源版）
 - 全局键盘监听：pynput（监听 F5）
@@ -25,7 +25,7 @@
 - 文件删除至回收站：send2trash（可选依赖，缺失时跳过删除但不影响动画播放）
 - B站动态查询：requests（WBI 接口路线）、selenium + webdriver-manager（Edge 无头浏览器路线）
 - 开机启动：winreg（HKCU\...\CurrentVersion\Run）
-- 打包：PyInstaller（单文件 `.exe`，`--windowed`，使用仓库根目录的 `KanamePet.spec`）
+- 打包：Nuitka（单文件 `.exe`，使用仓库根目录的 `build.py`）
 
 ## 3. 项目结构
 
@@ -51,9 +51,13 @@ assets/
   dlc/             6 个 GIF
   food/            9 张答谢食物 PNG
   恭喜通关.png      通关贺图（养成满级满友情时全屏渐显）
-  app.ico          应用图标
+  app.ico           Windows 应用图标
+  app.icns          MacOS 应用图标
+  app.png          Linux 应用图标
 KanamePet.spec     PyInstaller 打包配置（含 Qt 无用组件裁剪；保留 QtSvg、QtNetwork 供 Fluent 图标与雲磁带使用）
 requirements.txt   依赖清单
+build.py     Nuitka 打包脚本（含 Qt 无用组件裁剪；保留 QtSvg、QtMultiMedia、QtNetwork 供 Fluent 图标与雲磁带使用）
+pyproject.toml   `uv` 项目管理
 ```
 
 ## 4. GIF 素材与动作映射
@@ -373,7 +377,7 @@ requirements.txt   依赖清单
 **自检**（每次改动素材映射、状态机或存储逻辑后必跑）：
 
 ```bash
-.venv/Scripts/python.exe test/selftest.py
+uv run test/selftest.py
 ```
 
 校验内容：46 个 GIF 全部存在且可解码；`ACTION_GIFS` 与 `RARE_POOL` 内部各自无重复、两者之间原则上无重复引用（`A/疑惑.gif` 为例外），且稀有池含 `A/疑惑.gif`、不含 `A/想要.gif`；稀有池包含唯一 0 阈值保底；assets 下不存在未被使用的 GIF；主窗口状态机可离屏构造；四边停靠（右/左/下/上）与定格、拖出恢复待机、拖动坐标钳制；连击计数反应（10 秒窗口、反应中 5 秒重置、计数=0 时双击触发变态并定位到计数 2）；动作触发文案配置（每个动作/稀有动作 3 句、连击反应也有文案、对话框 3.33 秒自动关闭）；显示缩放约为旧版 2/3；记忆持久化（写入/恢复/旧版字符串格式迁移/清空）；待办清单（转任务/完成点赞/恢复未完成/拖拽排序/删除/修改截止/自动清理已完成/导出 txt）；截止日期解析（新格式 `YYYY-MM-DD HH:MM` 与旧纯日期格式兼容）与 `DeadlineDialog` 的 15 分钟颗粒度；设置持久化（置顶/投喂/鼠标穿透开关落盘/恢复、损坏设置文件回退默认值、B站提醒开关存在性、网络页控件与默认 Edge 路线、记忆页自动清理开关默认关、浮层跟随置顶、设置面板五标签页与记忆页可构建）；`ReminderDialog` 的计时/闹钟双模式与闹钟分钟 5 的倍数；B站监控对象可构造、提醒弹窗紧凑尺寸；Esc 关闭雲储存/雲磁带/设置；鼠标穿透入口存在；雲磁带（播放器与抓取类可构造、右键菜单入口存在）；养成系统默认值/持久化/等级上限/低体力惩罚/体力不足判定/奶茶计数器（12 杯上限与跨天重置）/已通关标志（置位且 `game_cleared` 仅发射一次、庆贺浮层创建与贺图可解码、每日友情 -3 且扣减非负、跌破 37 回落并重锁台词）/养成面板随总开关启闭与收起/数值浮层匀速上升/互动映射/设置页入口可构建。
@@ -381,8 +385,8 @@ requirements.txt   依赖清单
 **打包**：
 
 ```bash
-pyinstaller KanamePet.spec
+uv run build.py
 ```
 
-- 产物为 `dist/KanamePet.exe` 单文件，分发只需该文件。
-- spec 中已剔除纯 QWidget 应用用不到的 Qt 组件（QML/Quick、PDF、OpenGL 回退、WebEngine 等），修改打包配置时保留这份裁剪清单；**QtSvg / QtSvgWidgets / qsvg 图标引擎与 QtXml 必须保留**（Fluent-Widgets 的图标走 SVG 渲染，解析依赖 QtXml）；**QtNetwork 必须保留**（雲磁带的 `QMediaPlayer` 播放网络音频依赖 QtNetwork）。
+- 产物为 `KanamePet.exe` 单文件，分发只需该文件。
+- build.py 中已剔除纯 QWidget 应用用不到的 Qt 组件（QML/Quick、PDF、OpenGL 回退、WebEngine 等），修改打包配置时保留这份裁剪清单；**QtSvg / QtSvgWidgets / qsvg 图标引擎与 QtXml 必须保留**（Fluent-Widgets 的图标走 SVG 渲染，解析依赖 QtXml）；**QtNetwork 必须保留**（雲磁带的 `QMediaPlayer` 播放网络音频依赖 QtNetwork）。
