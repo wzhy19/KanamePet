@@ -214,10 +214,12 @@ def _autostart_command():
     if getattr(sys, "frozen", False):
         return '"{}"'.format(sys.executable)
     exe = sys.executable
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    project_root = os.path.dirname(current_dir)
     pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
     if os.path.isfile(pythonw):
         exe = pythonw
-    return '"{}" "{}"'.format(exe, os.path.abspath(__file__))
+    return '"{}" "{}"'.format(exe, os.path.join(project_root, "main.py"))
 
 
 def set_auto_start(enabled):
