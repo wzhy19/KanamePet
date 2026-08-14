@@ -2,15 +2,21 @@
 """全局常量：B站相关、状态机、素材映射、文案、默认设置等。"""
 
 import os
+import sys
 
 # 动态/直播相关常量
 BILIBILI_MID = "3546956349573220"
 BILIBILI_ROOM_ID = "1950857048"
 BILIBILI_DYNAMIC_URL = "https://space.bilibili.com/{}/dynamic".format(BILIBILI_MID)
 BILIBILI_LIVE_URL = "https://live.bilibili.com/{}".format(BILIBILI_ROOM_ID)
-DYNAMIC_FILE = os.path.join(
-    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
-)
+if sys.platform.startswith("win"):
+    DYNAMIC_FILE = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"), "PetDynamic.json"
+    )
+else:
+    DYNAMIC_FILE = os.path.join(
+        os.path.expanduser("~"), ".kanamepet", "PetDynamic.json"
+    )
 APP_NAME = "三雲要kaname桌宠"
 APP_VERSION = "1.0.0_release"
 APP_DATE = "2026-08-06"
@@ -39,21 +45,31 @@ HOVER_COOLDOWN_S = 25            # 悬停互动的最小间隔（秒）
 
 # 记忆持久化文件：程序重启/关机后记忆仍保留，
 # 仅“清空记忆”或队列满（maxlen=333）淘汰最旧记忆才会删除
-MEMORY_FILE = os.path.join(
-    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetMemory.json"
-)
+if sys.platform.startswith("win"):
+    MEMORY_FILE = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"), "PetMemory.json"
+    )
+else:
+    MEMORY_FILE = os.path.join(
+        os.path.expanduser("~"), ".kanamepet", "PetMemory.json"
+    )
 
 # 设置持久化文件：置顶 / 开机启动等开关在重启后保持
-SETTINGS_FILE = os.path.join(
-    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetSettings.json"
-)
+if sys.platform.startswith("win"):
+    SETTINGS_FILE = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"), "PetSettings.json"
+    )
+else:
+    SETTINGS_FILE = os.path.join(
+        os.path.expanduser("~"), ".kanamepet", "PetSettings.json"
+    )
 DEFAULT_SETTINGS = {
     "always_on_top": True,
     "auto_start": False,
     "file_feed": True,
     "click_through": False,
     "bilibili_reminder": True,
-    "bilibili_route": "edge",
+    "bilibili_route": "edge"if sys.platform.startswith("win") else "chrome",
     "bilibili_poll_interval_min": 10,
     "cloud_tape_fav_url": "https://space.bilibili.com/18872141/lists/6942902?type=season",
     "cloud_tape_cache_limit": 5,
@@ -61,9 +77,15 @@ DEFAULT_SETTINGS = {
 }
 
 # 养成系统持久化文件
-RAISE_FILE = os.path.join(
-    os.environ.get("APPDATA") or os.path.expanduser("~"), "PetRaise.json"
-)
+if sys.platform.startswith("win"):
+    RAISE_FILE = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"), "PetRaise.json"
+    )
+else:
+    RAISE_FILE = os.path.join(
+        os.path.expanduser("~"), ".kanamepet", "PetRaise.json"
+    )
+
 DEFAULT_RAISE_SETTINGS = {
     "enabled": True,
     "nickname": "人类前辈",

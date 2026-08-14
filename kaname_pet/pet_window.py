@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -114,10 +115,7 @@ class PetWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.settings = load_settings()
-        flags = Qt.FramelessWindowHint | Qt.Tool
-        if self.settings.get("always_on_top", True):
-            flags |= Qt.WindowStaysOnTopHint
-        self.setWindowFlags(flags)
+        self.setWindowFlags(self._calc_window_flags())
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAcceptDrops(True)
         self.setWindowTitle(APP_NAME)
@@ -201,7 +199,6 @@ class PetWindow(QWidget):
 
         self.f5_pressed.connect(lambda: self._play_action("clean"))
 
-        self.apply_click_through(self.settings.get("click_through", False))
         self._enter_idle()
 
     def set_monitor(self, monitor):
@@ -430,9 +427,14 @@ class PetWindow(QWidget):
             self._play_want()
             return
         if event.button() == Qt.LeftButton:
-            if event.modifiers() & Qt.AltModifier:
-                self._toggle_raise_panel()
-                return
+            if sys.platform.startswith("linux"):
+                if event.modifiers() & Qt.ShiftModifier:
+                    self._toggle_raise_panel()
+                    return
+            else:
+                if event.modifiers() & Qt.AltModifier:
+                    self._toggle_raise_panel()
+                    return
             if event.modifiers() & Qt.ControlModifier:
                 self._ctrl_click_pressed = True
                 self._press_pos = event.globalPosition().toPoint()
@@ -1210,25 +1212,46 @@ class PetWindow(QWidget):
         box.deleteLater()
         self._reset_idle_timer()
 
+    def _calc_window_flags(self):
+        """根据当前 settings 计算QWidget的 windowFlags。"""
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        always_on_top = self.settings.get("always_on_top", True)
+        click_through = self.settings.get("click_through", False)
+        if always_on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        if click_through:
+            flags |= Qt.WindowTransparentForInput
+        return flags
+
+    def _set_mask_linux(self, on):
+        if on:
+            self.setMask(QRegion(0, 0, 0, 0))
+        else:
+            self.clearMask()
+
     # ------------------------------------------------------------- 设置
     def apply_always_on_top(self, on):
         """切换桌宠与浮层的置顶标志并落盘。"""
         on = bool(on)
         self.settings["always_on_top"] = on
         save_settings(self.settings)
-        for w in (self, self._bubble, self._countdown_widget, self._raise_panel):
+        for w in (self._bubble, self._countdown_widget, self._raise_panel):
             flags = w.windowFlags()
             if on:
                 flags |= Qt.WindowStaysOnTopHint
             else:
                 flags &= ~Qt.WindowStaysOnTopHint
-            visible = w.isVisible()
             w.setWindowFlags(flags)
-            if visible:
-                w.show()
-            # Windows 下再用 SetWindowPos 兜底，减少极偶发的置顶失效
-            if sys.platform == "win32":
-                set_win_topmost(int(w.winId()), on)
+        visible = self.isVisible()
+        self.setWindowFlags(self._calc_window_flags())
+        if visible:
+            self.show()
+        # Windows 下再用 SetWindowPos 兜底，减少极偶发的置顶失效
+        if sys.platform == "win32":
+            set_win_topmost(int(self.winId()), on)
+        if sys.platform.startswith("linux"):
+            click_through = self.settings.get("click_through", True)
+            self._set_mask_linux(click_through)
         # 同步设置面板开关
         if self._settings_window is not None:
             sw = self._settings_window.general_page.top_switch
@@ -1279,15 +1302,12 @@ class PetWindow(QWidget):
         on = bool(on)
         self.settings["click_through"] = on
         save_settings(self.settings)
-        flags = self.windowFlags()
-        if on:
-            flags |= Qt.WindowTransparentForInput
-        else:
-            flags &= ~Qt.WindowTransparentForInput
         visible = self.isVisible()
-        self.setWindowFlags(flags)
+        self.setWindowFlags(self._calc_window_flags())
         if visible:
             self.show()
+        if sys.platform.startswith("linux"):
+            self._set_mask_linux(on)
         # 同步设置面板中的开关状态
         if self._settings_window is not None:
             sw = self._settings_window.general_page.click_switch

@@ -85,7 +85,10 @@ def install_crash_log():
     方便测试用户反馈问题。日志位于 %LOCALAPPDATA%/KanamePet/crash.log。"""
     try:
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        log_dir = os.path.join(base, "KanamePet")
+        if sys.platform.startswith("win"):
+            log_dir = os.path.join(base, "KanamePet")
+        else:
+            log_dir = os.path.join(base, ".kanamepet")
         os.makedirs(log_dir, exist_ok=True)
         log_path = os.path.join(log_dir, "crash.log")
         faulthandler.enable(open(log_path, "a", encoding="utf-8"))
@@ -107,7 +110,10 @@ def _log_error(text):
     """非致命异常（如移入回收站失败）追加到 crash.log，避免静默吞错。"""
     try:
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        log_path = os.path.join(base, "KanamePet", "crash.log")
+        if sys.platform.startswith("win"):
+            log_path = os.path.join(base, "KanamePet", "crash.log")
+        else:
+            log_path = os.path.join(base, ".kanamepet", "crash.log")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write("\n=== {} ===\n{}\n".format(datetime.now(), text))
@@ -119,7 +125,10 @@ def _log_info(text):
     """普通运行信息追加到 crash.log，便于测试阶段观察后台行为。"""
     try:
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        log_path = os.path.join(base, "KanamePet", "crash.log")
+        if sys.platform.startswith("win"):
+            log_path = os.path.join(base, "KanamePet", "crash.log")
+        else:
+            log_path = os.path.join(base, ".kanamepet", "crash.log")
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write("\n[INFO {}] {}\n".format(datetime.now(), text))
@@ -213,16 +222,28 @@ def _autostart_command():
     """开机启动命令行：打包后指向 exe，开发时指向 pythonw + 脚本。"""
     if getattr(sys, "frozen", False):
         return '"{}"'.format(sys.executable)
+    elif"__compiled__" in globals():
+        return '"{}"'.format(os.path.abspath(sys.argv[0]))
     exe = sys.executable
     current_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(current_dir)
-    pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    if os.path.isfile(pythonw):
-        exe = pythonw
+    if sys.platform.startswith("win"):
+        pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.isfile(pythonw):
+            exe = pythonw
+    else:
+        pass
     return '"{}" "{}"'.format(exe, os.path.join(project_root, "main.py"))
 
 
 def set_auto_start(enabled):
+    if sys.platform.startswith("win"):
+        return _set_windows_auto_start(enabled)
+    elif sys.platform.startswith("linux"):
+        return _set_linux_auto_start(enabled)
+    return False
+
+def _set_windows_auto_start(enabled):
     """写入/删除 HKCU Run 键实现开机启动，返回是否成功。"""
     if winreg is None:
         return False
@@ -250,6 +271,30 @@ def set_auto_start(enabled):
         _log_error(traceback.format_exc())
         return False
 
+def _set_linux_auto_start(enabled):
+    """Linux 通过写入 .desktop 文件到 ~/.config/autostart 实现自启"""
+    try:
+        autostart_dir = os.path.expanduser("~/.config/autostart")
+        desktop_file_path = os.path.join(autostart_dir, f"{APP_NAME}.desktop")
+
+        if enabled:
+            os.makedirs(autostart_dir, exist_ok=True)
+            exec_cmd = _autostart_command()
+            desktop_content = f"""[Desktop Entry]
+Type=Application
+Name={APP_NAME}
+Exec={exec_cmd}
+X-GNOME-Autostart-enabled=true
+"""
+            with open(desktop_file_path, "w", encoding="utf-8") as f:
+                f.write(desktop_content)
+        else:
+            if os.path.exists(desktop_file_path):
+                os.remove(desktop_file_path)
+        return True
+    except Exception:
+        _log_error(traceback.format_exc())
+        return False
 
 
 def is_night():

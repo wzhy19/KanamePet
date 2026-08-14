@@ -2,6 +2,7 @@
 """雲磁带：歌切播放器与 B 站音频获取。"""
 
 import os
+import sys
 import random
 import re
 import threading
@@ -45,10 +46,14 @@ except ImportError:
 # ---------------------------------------------------------------------------
 # 雲磁带：歌切播放器
 # ---------------------------------------------------------------------------
-CLOUD_TAPE_DIR = os.path.join(
-    os.environ.get("APPDATA") or os.path.expanduser("~"), "KanamePet", "CloudTape"
-)
-
+if sys.platform.startswith("win"):
+    CLOUD_TAPE_DIR = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"), "KanamePet", "CloudTape"
+    )
+else:
+    CLOUD_TAPE_DIR = os.path.join(
+        os.path.expanduser("~"), ".kanamepet", "CloudTape"
+    )
 
 class BiliAudioFetcher(QObject):
     """从 B 站收藏夹随机抽取视频，并缓存其音频与封面到本地。"""
