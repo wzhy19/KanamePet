@@ -43,6 +43,17 @@ except ImportError:
     WebDriverWait = None
     EdgeChromiumDriverManager = None
 
+try:
+    from selenium.webdriver.chrome.webdriver import WebDriver as ChromeWebDriver
+    from selenium.webdriver.chrome.service import Service as ChromeService
+    from selenium.webdriver.chrome.options import Options as ChromeOptions
+    from webdriver_manager.chrome import ChromeDriverManager
+except ImportError:
+    ChromeWebDriver = None
+    ChromeService = None
+    ChromeOptions = None
+    ChromeDriverManager = None
+
 # ---------------------------------------------------------------------------
 # B站动态 / 直播提醒
 # ---------------------------------------------------------------------------
@@ -50,6 +61,7 @@ class BilibiliAPIClient:
     """B站动态/直播查询客户端，按指定路线执行，不再互为兜底。
 
     route="edge"：使用 Edge 无头浏览器渲染空间动态页并提取最新动态。
+    route="chrome"：使用 Chrome 无头浏览器渲染空间动态页并提取最新动态。
     route="requests"：使用 requests/WBI 接口获取具体动态 ID。
     """
 
@@ -76,6 +88,16 @@ class BilibiliAPIClient:
                 self._init_session()
             else:
                 _log_error("B站API客户端：requests 依赖不可用，requests/WBI 方案无法启动")
+        elif route == "chrome":
+            self.ready = (
+                ChromeWebDriver is not None
+                and WebDriverWait is not None
+                and ChromeDriverManager is not None
+            )
+            if self.ready:
+                _log_info("B站API客户端：使用 Chrome 无头浏览器方案")
+            else:
+                _log_error("B站API客户端：Chrome/Selenium 依赖不可用")
         else:
             self.ready = (
                 EdgeWebDriver is not None
@@ -162,6 +184,96 @@ class BilibiliAPIClient:
             options.add_argument("--user-agent=" + self._USER_AGENT)
             service = EdgeService(EdgeChromiumDriverManager().install())
             driver = EdgeWebDriver(service=service, options=options)
+            driver.set_page_load_timeout(30)
+            extract_js = """
+                var items = document.querySelectorAll('.bili-dyn-list__item');
+                var out = [];
+                for (var i = 0; i < items.length; i++) {
+                    var el = items[i];
+                    var nodes = el.querySelectorAll(
+                        '.dyn-card-opus__summary, .bili-dyn-content__orig__desc, '
+                        + '.bili-dyn-content__forw__desc, .bili-rich-text__content'
+                    );
+                    var text = '';
+                    for (var j = 0; j < nodes.length; j++) {
+                        var t = nodes[j].textContent.trim();
+                        if (t) text += ' ' + t;
+                    }
+                    text = text.trim();
+                    var timeNode = el.querySelector('.bili-dyn-time');
+                    var time = timeNode ? timeNode.textContent.trim() : '';
+                    var linkNode = el.querySelector('.bili-dyn-time a')
+                        || el.querySelector('a[href*="/opus/"]')
+                        || el.querySelector('a[href*="/video/"]');
+                    var link = linkNode ? linkNode.href : '';
+                    var liveSelectors = '.live-card, .bili-live-card, .bili-dyn-live, '
+                        + '.bili-dyn-card-live, [data-module="live"]';
+                    var live = !!el.querySelector(liveSelectors)
+                        || (link && link.indexOf('live.bilibili.com') !== -1)
+                        || text.indexOf('直播中') !== -1;
+                    out.push({text: text, time: time, link: link, live: live});
+                }
+                return out;
+            """
+            items = None
+            for attempt in range(2):
+                if attempt:
+                    _log_info("无头浏览器 DOM 为空，刷新页面后重试")
+                    driver.refresh()
+                else:
+                    driver.get(BILIBILI_DYNAMIC_URL)
+                try:
+                    WebDriverWait(driver, 15).until(
+                        lambda d: d.execute_script(
+                            "return document.querySelectorAll('.bili-dyn-list__item').length > 0"
+                        )
+                    )
+                except Exception:
+                    title = driver.title
+                    _log_info(
+                        "无头浏览器等待动态列表超时: title={}, url={}".format(
+                            title, driver.current_url
+                        )
+                    )
+                items = driver.execute_script(extract_js)
+                if items:
+                    break
+            _log_info("无头浏览器 DOM 提取到 {} 条动态".format(len(items) if items else 0))
+            return items
+        except Exception:
+            _log_error(traceback.format_exc())
+            _log_error("无头浏览器 DOM 提取动态失败")
+            return None
+        finally:
+            if driver is not None:
+                try:
+                    driver.quit()
+                except Exception:
+                    pass
+
+    def _fetch_dynamic_items_from_chrome(self):
+        """使用 Chrome 无头浏览器渲染空间动态页，从 DOM 中提取最近动态条目列表。
+
+        每个条目为字典 {text, time, link, live}：
+        - text：动态文字内容（拼接多个可能存在的文本节点）
+        - time：相对时间文本
+        - link：详情页链接（opus / video 等），文字动态可能为空
+        - live：是否为直播卡片
+        """
+        if ChromeWebDriver is None or ChromeService is None or ChromeOptions is None or ChromeDriverManager is None:
+            return None
+        driver = None
+        try:
+            options = ChromeOptions()
+            options.add_argument("--headless=new")
+            options.add_argument("--disable-gpu")
+            options.add_argument("--window-size=1280,720")
+            options.add_argument("--no-sandbox")
+            options.add_argument("--disable-dev-shm-usage")
+            options.add_argument("--disable-blink-features=AutomationControlled")
+            options.add_argument("--user-agent=" + self._USER_AGENT)
+            service = ChromeService(ChromeDriverManager().install())
+            driver = ChromeWebDriver(service=service, options=options)
             driver.set_page_load_timeout(30)
             extract_js = """
                 var items = document.querySelectorAll('.bili-dyn-list__item');
@@ -327,6 +439,8 @@ class BilibiliAPIClient:
         """
         if self.route == "requests":
             return self._fetch_latest_dynamic_requests()
+        elif self.route == "chrome":
+            return self._fetch_latest_dynamic_chrome()
         return self._fetch_latest_dynamic_browser()
 
     def _fetch_latest_dynamic_browser(self):
@@ -337,6 +451,55 @@ class BilibiliAPIClient:
         用于判断是否有新动态。置顶动态通过内容包含“互动守则”识别并跳过。
         """
         items = self._fetch_dynamic_items_from_browser()
+        if not items:
+            return None
+        try:
+            live_on = any(item.get("live") for item in items)
+            skipped_pinned = 0
+            skipped_live = 0
+            latest = None
+            for item in items:
+                text = (item.get("text") or "").strip()
+                if "互动守则" in text:
+                    skipped_pinned += 1
+                    continue
+                if item.get("live"):
+                    skipped_live += 1
+                    continue
+                latest = item
+                break
+            if latest is None:
+                _log_info(
+                    "动态列表中全是置顶/直播卡片，未找到最新发布动态"
+                    "（live_on={}）".format(live_on)
+                )
+                # 如果检测到直播，返回 None 作为 dynamic_id，避免把直播卡片误判为新动态；
+                # 直播状态仍由 live_on 传递回监控线程处理
+                if live_on:
+                    return None, "", BILIBILI_LIVE_URL, True
+                return None
+            text = latest.get("text", "").strip()
+            text = " ".join(text.split())
+            link = latest.get("link") or BILIBILI_DYNAMIC_URL
+            did = hashlib.md5((text + link).encode("utf-8")).hexdigest()[:16]
+            _log_info(
+                "无头浏览器动态检查成功: dynamic_id={}, 跳过置顶{}, 跳过直播卡片{}, text={}".format(
+                    did, skipped_pinned, skipped_live, text[:40]
+                )
+            )
+            return did, text, link, live_on
+        except Exception:
+            _log_error(traceback.format_exc())
+            return None
+
+    def _fetch_latest_dynamic_chrome(self):
+        """Chrome 无头浏览器方案：从渲染后的 DOM 提取最新动态。
+
+        B 站新版空间页已移除 __INITIAL_STATE__，改为服务端渲染卡片列表。
+        这里用 JS 读取 DOM，拿到文字、时间、链接，并以内容哈希作为 dynamic_id
+        用于判断是否有新动态。置顶动态通过内容包含“互动守则”识别并跳过。
+        """
+        items = self._fetch_dynamic_items_from_chrome()
         if not items:
             return None
         try:

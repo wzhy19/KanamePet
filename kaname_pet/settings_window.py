@@ -438,17 +438,24 @@ class NetworkPage(QWidget):
         route_row.addStretch(1)
         self.route_group = QButtonGroup(reminder_card)
         self.route_edge = RadioButton("Edge 无头浏览器", reminder_card)
+        self.route_chrome = RadioButton("Chrome 无头浏览器", reminder_card)
         self.route_requests = RadioButton("requests/WBI 接口", reminder_card)
         self.route_group.addButton(self.route_edge)
+        self.route_group.addButton(self.route_chrome)
         self.route_group.addButton(self.route_requests)
         self.route_group.setExclusive(True)
-        if pet.settings.get("bilibili_route", "edge") == "requests":
+        current_route = pet.settings.get("bilibili_route", "edge")
+        if current_route == "chrome":
+            self.route_chrome.setChecked(True)
+        elif current_route == "requests":
             self.route_requests.setChecked(True)
         else:
             self.route_edge.setChecked(True)
         self.route_edge.toggled.connect(self._save_route)
+        self.route_chrome.toggled.connect(self._save_route)
         self.route_requests.toggled.connect(self._save_route)
         route_row.addWidget(self.route_edge)
+        route_row.addWidget(self.route_chrome)
         route_row.addWidget(self.route_requests)
         reminder_layout.addLayout(route_row)
         layout.addWidget(reminder_card)
@@ -524,7 +531,12 @@ class NetworkPage(QWidget):
         save_settings(self.pet.settings)
 
     def _save_route(self):
-        route = "requests" if self.route_requests.isChecked() else "edge"
+        if self.route_chrome.isChecked():
+            route = "chrome"
+        elif self.route_requests.isChecked():
+            route = "requests"
+        else:
+            route = "edge"
         if self.pet.settings.get("bilibili_route", "edge") == route:
             return
         self.pet.settings["bilibili_route"] = route
